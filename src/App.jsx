@@ -1,49 +1,117 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { GoogleLogin, googleLogout } from '@react-oauth/google'
 import './App.css'
 
 const GOOGLE_CLIENT_ID = (import.meta.env.VITE_GOOGLE_CLIENT_ID || '').trim()
 const APPS_SCRIPT_URL = (import.meta.env.VITE_APPS_SCRIPT_URL || '').trim()
 
-function buildGetIposUrl(baseUrl) {
-  const separator = baseUrl.includes('?') ? '&' : '?'
-  return `${baseUrl}${separator}action=getIpos`
+const MISSING_APPS_SCRIPT_MSG =
+  '.env 파일의 VITE_APPS_SCRIPT_URL 값이 비어 있습니다. Apps Script 웹 앱 URL을 입력한 뒤 개발 서버를 재시작해 주세요.'
+
+const VOTE_STRATEGIES = [
+  { value: '시초가 매도', label: '시초가 매도', desc: '상장 직후 시초가 부근에서 빠르게 수익 실현' },
+  { value: '장중 보유', label: '장중 보유', desc: '상장 당일 장중 흐름을 보며 분할 또는 고점 매도' },
+  { value: '장기 보유', label: '장기 보유', desc: '상장일 이후 중장기 기업 가치 상승 기대' },
+]
+
+function buildActionUrl(baseUrl, params = {}) {
+  const url = new URL(baseUrl)
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== '') {
+      url.searchParams.set(key, String(value))
+    }
+  })
+  return url.toString()
+}
+
+function parseNumeric(value) {
+  if (value === null || value === undefined || value === '') {
+    return null
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : null
+  }
+  const cleaned = String(value).replace(/,/g, '').replace(/원$/u, '').replace(/%$/u, '').trim()
+  if (cleaned === '') {
+    return null
+  }
+  const num = Number(cleaned)
+  return Number.isFinite(num) ? num : null
 }
 
 function formatOfferPrice(value) {
   if (value === null || value === undefined || value === '') {
     return '-'
   }
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return `${value.toLocaleString('ko-KR')}원`
+  const num = parseNumeric(value)
+  if (num !== null) {
+    return `${num.toLocaleString('ko-KR')}원`
   }
-  const text = String(value).trim()
-  if (/^\d+$/.test(text)) {
-    return `${Number(text).toLocaleString('ko-KR')}원`
-  }
-  return text
+  return String(value).trim()
 }
 
-function extractIpoList(payload) {
-  if (Array.isArray(payload)) {
-    return { items: payload, error: null }
+function formatProfitRate(value) {
+  const num = parseNumeric(value)
+  if (num === null) {
+    return '-'
   }
-  if (payload && typeof payload === 'object') {
-    if (payload.status && payload.status !== 'ok') {
-      return {
-        items: [],
-        error: payload.message || payload.error || '공모주 목록을 불러오지 못했습니다.',
-      }
-    }
-    const list = payload.ipos ?? payload.data ?? payload.items
-    if (Array.isArray(list)) {
-      return { items: list, error: null }
-    }
+  const sign = num > 0 ? '+' : ''
+  return `${sign}${num.toFixed(2)}%`
+}
+
+function formatListingDate(value) {
+  if (value === null || value === undefined || value === '') {
+    return '-'
   }
-  return {
-    items: [],
-    error: '서버 응답 형식이 올바르지 않습니다. 배열 또는 { data/ipos } 형식을 확인해 주세요.',
+  const text = String(value).trim()
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    return text
   }
+  const parsed = new Date(text)
+  if (Number.isNaN(parsed.getTime())) {
+    return text
+  }
+  const parts = new Intl.DateTimeFormat('ko-KR', {
+    timeZone: 'Asia/Seoul',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(parsed)
+  const year = parts.find((part) => part.type === 'year')?.value
+  const month = parts.find((part) => part.type === 'month')?.value
+  const day = parts.find((part) => part.type === 'day')?.value
+  return year && month && day ? `${year}-${month}-${day}` : text
+}
+
+function formatDateTimeKst(value) {
+  if (value === null || value === undefined || value === '') {
+    return '-'
+  }
+  const parsed = new Date(value)
+  if (Number.isNaN(parsed.getTime())) {
+    return String(value)
+  }
+  const parts = new Intl.DateTimeFormat('ko-KR', {
+    timeZone: 'Asia/Seoul',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(parsed)
+  const get = (type) => parts.find((part) => part.type === type)?.value || ''
+  return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')}`
+}
+
+function maskEmail(email) {
+  if (!email) return '익명'
+  const text = String(email).trim()
+  const atIndex = text.indexOf('@')
+  if (atIndex <= 2) {
+    return `${text.slice(0, 1)}***`
+  }
+  return `${text.slice(0, 2)}***${text.slice(atIndex)}`
 }
 
 function getInitials(user) {
@@ -51,44 +119,211 @@ function getInitials(user) {
   return source.slice(0, 1).toUpperCase()
 }
 
-const MISSING_APPS_SCRIPT_MSG =
-  '.env 파일의 VITE_APPS_SCRIPT_URL 값이 비어 있습니다. Apps Script 웹 앱 URL을 입력한 뒤 개발 서버를 재시작해 주세요.'
+function getIpoKey(ipo, fallbackIndex = 0) {
+  if (ipo?.ipo_id !== undefined && ipo?.ipo_id !== null && String(ipo.ipo_id).trim() !== '') {
+    return String(ipo.ipo_id).trim()
+  }
+  if (ipo?.stock_name) {
+    return String(ipo.stock_name).trim()
+  }
+  return `IPO_${fallbackIndex + 1}`
+}
 
-async function requestIpos(url, signal) {
-  const response = await fetch(buildGetIposUrl(url), {
+function extractArrayPayload(payload, fallbackMessage) {
+  if (Array.isArray(payload)) {
+    return { items: payload, error: null }
+  }
+  if (payload && typeof payload === 'object') {
+    if (payload.status && payload.status !== 'ok') {
+      return {
+        items: [],
+        error: payload.message || payload.error || fallbackMessage,
+      }
+    }
+    const list = payload.data ?? payload.ipos ?? payload.items
+    if (Array.isArray(list)) {
+      return { items: list, error: null }
+    }
+  }
+  return {
+    items: [],
+    error: '서버 응답 형식이 올바르지 않습니다. { status: "ok", data: [...] } 구조를 확인해 주세요.',
+  }
+}
+
+async function getApi(params, signal) {
+  const response = await fetch(buildActionUrl(APPS_SCRIPT_URL, params), {
     method: 'GET',
     signal,
   })
-
   if (!response.ok) {
     throw new Error(`HTTP ${response.status} 오류가 발생했습니다.`)
   }
+  return response.json()
+}
 
-  const data = await response.json()
-  return extractIpoList(data)
+async function postApi(payload) {
+  const response = await fetch(APPS_SCRIPT_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'text/plain;charset=utf-8',
+    },
+    body: JSON.stringify(payload),
+  })
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status} 오류가 발생했습니다.`)
+  }
+  return response.json()
 }
 
 function App() {
+  const [activeTab, setActiveTab] = useState('ipos')
+
+  // 공모주 목록 상태
   const [ipos, setIpos] = useState([])
   const [iposLoading, setIposLoading] = useState(Boolean(APPS_SCRIPT_URL))
-  const [iposError, setIposError] = useState(
-    APPS_SCRIPT_URL ? '' : MISSING_APPS_SCRIPT_MSG,
-  )
+  const [iposError, setIposError] = useState(APPS_SCRIPT_URL ? '' : MISSING_APPS_SCRIPT_MSG)
 
+  // 로그인 상태
   const [user, setUser] = useState(null)
   const [authLoading, setAuthLoading] = useState(false)
   const [authStatus, setAuthStatus] = useState(null)
 
+  // 개인 매매 복기 상태
+  const [logs, setLogs] = useState([])
+  const [logsLoading, setLogsLoading] = useState(false)
+  const [logsError, setLogsError] = useState('')
+  const [logSubmitLoading, setLogSubmitLoading] = useState(false)
+  const [logStatus, setLogStatus] = useState(null)
+  const [logForm, setLogForm] = useState({
+    ipo_id: '',
+    buy_qty: '',
+    sell_price: '',
+    profit_rate: '',
+    memo: '',
+  })
+  const [profitManual, setProfitManual] = useState(false)
+
+  // 투표 및 한줄 평 상태
+  const [votes, setVotes] = useState([])
+  const [votesLoading, setVotesLoading] = useState(Boolean(APPS_SCRIPT_URL))
+  const [votesError, setVotesError] = useState('')
+  const [selectedVoteIpoId, setSelectedVoteIpoId] = useState('')
+  const [voteSubmitLoading, setVoteSubmitLoading] = useState(false)
+  const [voteStatus, setVoteStatus] = useState(null)
+  const [likingVoteId, setLikingVoteId] = useState('')
+  const [voteForm, setVoteForm] = useState({
+    strategy: VOTE_STRATEGIES[0].value,
+    comment: '',
+  })
+
+  const ipoMap = useMemo(() => {
+    const map = new Map()
+    ipos.forEach((ipo, index) => {
+      map.set(getIpoKey(ipo, index), ipo)
+    })
+    return map
+  }, [ipos])
+
+  // 공모주 목록 + 전체 투표 초기 조회
+  const fetchIpos = useCallback(async () => {
+    if (!APPS_SCRIPT_URL) {
+      setIpos([])
+      setIposError(MISSING_APPS_SCRIPT_MSG)
+      return
+    }
+    setIposLoading(true)
+    setIposError('')
+    try {
+      const data = await getApi({ action: 'getIpos' })
+      const { items, error } = extractArrayPayload(data, '공모주 목록을 불러오지 못했습니다.')
+      if (error) {
+        setIpos([])
+        setIposError(error)
+      } else {
+        setIpos(items)
+      }
+    } catch (err) {
+      setIpos([])
+      setIposError(
+        err instanceof Error
+          ? `공모주 목록 조회 실패: ${err.message}`
+          : '공모주 목록 조회 중 알 수 없는 오류가 발생했습니다.',
+      )
+    } finally {
+      setIposLoading(false)
+    }
+  }, [])
+
+  const fetchVotes = useCallback(async () => {
+    if (!APPS_SCRIPT_URL) {
+      setVotes([])
+      setVotesError(MISSING_APPS_SCRIPT_MSG)
+      return
+    }
+    setVotesLoading(true)
+    setVotesError('')
+    try {
+      const data = await getApi({ action: 'getVotes' })
+      const { items, error } = extractArrayPayload(data, '투표 목록을 불러오지 못했습니다.')
+      if (error) {
+        setVotes([])
+        setVotesError(error)
+      } else {
+        setVotes(items)
+      }
+    } catch (err) {
+      setVotes([])
+      setVotesError(
+        err instanceof Error
+          ? `투표 목록 조회 실패: ${err.message}`
+          : '투표 목록 조회 중 알 수 없는 오류가 발생했습니다.',
+      )
+    } finally {
+      setVotesLoading(false)
+    }
+  }, [])
+
+  const fetchLogs = useCallback(async (email) => {
+    if (!APPS_SCRIPT_URL || !email) {
+      setLogs([])
+      return
+    }
+    setLogsLoading(true)
+    setLogsError('')
+    try {
+      const data = await getApi({ action: 'getLogs', email })
+      const { items, error } = extractArrayPayload(data, '매매 복기 기록을 불러오지 못했습니다.')
+      if (error) {
+        setLogs([])
+        setLogsError(error)
+      } else {
+        setLogs(items)
+      }
+    } catch (err) {
+      setLogs([])
+      setLogsError(
+        err instanceof Error
+          ? `매매 복기 조회 실패: ${err.message}`
+          : '매매 복기 조회 중 알 수 없는 오류가 발생했습니다.',
+      )
+    } finally {
+      setLogsLoading(false)
+    }
+  }, [])
+
   useEffect(() => {
     if (!APPS_SCRIPT_URL) {
+      setIposLoading(false)
+      setVotesLoading(false)
       return undefined
     }
-
     const controller = new AbortController()
 
-    requestIpos(APPS_SCRIPT_URL, controller.signal)
-      .then(({ items, error }) => {
+    getApi({ action: 'getIpos' }, controller.signal)
+      .then((data) => {
         if (controller.signal.aborted) return
+        const { items, error } = extractArrayPayload(data, '공모주 목록을 불러오지 못했습니다.')
         if (error) {
           setIpos([])
           setIposError(error)
@@ -112,43 +347,69 @@ function App() {
         }
       })
 
+    getApi({ action: 'getVotes' }, controller.signal)
+      .then((data) => {
+        if (controller.signal.aborted) return
+        const { items, error } = extractArrayPayload(data, '투표 목록을 불러오지 못했습니다.')
+        if (error) {
+          setVotes([])
+          setVotesError(error)
+        } else {
+          setVotes(items)
+          setVotesError('')
+        }
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return
+        setVotes([])
+        setVotesError(
+          err instanceof Error
+            ? `투표 목록 조회 실패: ${err.message}`
+            : '투표 목록 조회 중 알 수 없는 오류가 발생했습니다.',
+        )
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setVotesLoading(false)
+        }
+      })
+
     return () => controller.abort()
   }, [])
 
-  const fetchIpos = useCallback(async () => {
-    if (!APPS_SCRIPT_URL) {
-      setIpos([])
-      setIposError(MISSING_APPS_SCRIPT_MSG)
-      return
+  // 공모주 목록 로드 시 기본 선택 종목 설정
+  useEffect(() => {
+    if (ipos.length === 0) return
+    const firstKey = getIpoKey(ipos[0], 0)
+    setLogForm((prev) => (prev.ipo_id ? prev : { ...prev, ipo_id: firstKey }))
+    setSelectedVoteIpoId((prev) => (prev ? prev : firstKey))
+  }, [ipos])
+
+  // 로그인 상태 변경 시 개인 매매 복기 조회
+  useEffect(() => {
+    if (user?.email) {
+      fetchLogs(user.email)
+    } else {
+      setLogs([])
+      setLogsError('')
     }
+  }, [user?.email, fetchLogs])
 
-    setIposLoading(true)
-    setIposError('')
+  // 선택된 종목의 공모가와 입력 매도가를 기준으로 수익률 자동 계산
+  const selectedLogIpo = ipoMap.get(logForm.ipo_id) || null
+  const selectedLogOfferPrice = parseNumeric(selectedLogIpo?.offer_price)
 
-    try {
-      const { items, error } = await requestIpos(APPS_SCRIPT_URL)
-
-      if (error) {
-        setIpos([])
-        setIposError(error)
-      } else {
-        setIpos(items)
-      }
-    } catch (err) {
-      setIpos([])
-      setIposError(
-        err instanceof Error
-          ? `공모주 목록 조회 실패: ${err.message}`
-          : '공모주 목록 조회 중 알 수 없는 오류가 발생했습니다.',
-      )
-    } finally {
-      setIposLoading(false)
+  useEffect(() => {
+    if (profitManual) return
+    const sellPrice = parseNumeric(logForm.sell_price)
+    if (selectedLogOfferPrice && selectedLogOfferPrice > 0 && sellPrice !== null) {
+      const rate = ((sellPrice - selectedLogOfferPrice) / selectedLogOfferPrice) * 100
+      setLogForm((prev) => ({ ...prev, profit_rate: rate.toFixed(2) }))
     }
-  }, [])
+  }, [logForm.sell_price, selectedLogOfferPrice, profitManual])
 
   const handleGoogleSuccess = async (credentialResponse) => {
     const idToken = credentialResponse?.credential
-
     if (!idToken) {
       setAuthStatus({
         type: 'error',
@@ -156,12 +417,10 @@ function App() {
       })
       return
     }
-
     if (!APPS_SCRIPT_URL) {
       setAuthStatus({
         type: 'error',
-        message:
-          'VITE_APPS_SCRIPT_URL이 설정되지 않아 백엔드 로그인 요청을 보낼 수 없습니다.',
+        message: 'VITE_APPS_SCRIPT_URL이 설정되지 않아 백엔드 로그인 요청을 보낼 수 없습니다.',
       })
       return
     }
@@ -173,22 +432,10 @@ function App() {
     })
 
     try {
-      const response = await fetch(APPS_SCRIPT_URL, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'text/plain;charset=utf-8',
-        },
-        body: JSON.stringify({
-          action: 'login',
-          id_token: idToken,
-        }),
+      const data = await postApi({
+        action: 'login',
+        id_token: idToken,
       })
-
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status} 오류가 발생했습니다.`)
-      }
-
-      const data = await response.json()
 
       if (data?.status === 'ok' && data?.user) {
         setUser(data.user)
@@ -231,44 +478,299 @@ function App() {
   const handleLogout = () => {
     googleLogout()
     setUser(null)
+    setLogs([])
+    setLogStatus(null)
+    setVoteStatus(null)
     setAuthStatus({
       type: 'info',
       message: '로그아웃되었습니다.',
     })
   }
 
+  const handleJumpToLog = (ipoKey) => {
+    setLogForm((prev) => ({
+      ...prev,
+      ipo_id: ipoKey,
+      sell_price: '',
+      profit_rate: '',
+    }))
+    setProfitManual(false)
+    setLogStatus(null)
+    setActiveTab('logs')
+  }
+
+  const handleJumpToVote = (ipoKey) => {
+    setSelectedVoteIpoId(ipoKey)
+    setVoteStatus(null)
+    setActiveTab('votes')
+  }
+
+  const handleSubmitLog = async (event) => {
+    event.preventDefault()
+    if (!user?.email) {
+      setLogStatus({ type: 'error', message: '매매 복기를 저장하려면 먼저 Google 로그인을 완료해 주세요.' })
+      return
+    }
+    if (!selectedLogIpo) {
+      setLogStatus({ type: 'error', message: '공모주 종목을 선택해 주세요.' })
+      return
+    }
+
+    const buyQty = parseNumeric(logForm.buy_qty)
+    const sellPrice = parseNumeric(logForm.sell_price)
+    const profitRate = parseNumeric(logForm.profit_rate)
+
+    if (buyQty === null || buyQty <= 0) {
+      setLogStatus({ type: 'error', message: '배정 수량은 1 이상의 숫자로 입력해 주세요.' })
+      return
+    }
+    if (sellPrice === null || sellPrice < 0) {
+      setLogStatus({ type: 'error', message: '매도가는 0 이상의 숫자로 입력해 주세요.' })
+      return
+    }
+
+    setLogSubmitLoading(true)
+    setLogStatus({ type: 'info', message: '매매 복기 기록을 저장하는 중입니다...' })
+
+    try {
+      const data = await postApi({
+        action: 'addLog',
+        user_email: user.email,
+        ipo_id: logForm.ipo_id,
+        stock_name: selectedLogIpo.stock_name || logForm.ipo_id,
+        buy_qty: buyQty,
+        sell_price: sellPrice,
+        profit_rate: profitRate ?? 0,
+        memo: logForm.memo.trim(),
+      })
+
+      if (data?.status === 'ok') {
+        setLogStatus({
+          type: 'success',
+          message: `매매 복기가 저장되었습니다. (기록 ID: ${data.log_id || '-'})`,
+        })
+        setLogForm((prev) => ({
+          ...prev,
+          buy_qty: '',
+          sell_price: '',
+          profit_rate: '',
+          memo: '',
+        }))
+        setProfitManual(false)
+        await fetchLogs(user.email)
+      } else {
+        setLogStatus({
+          type: 'error',
+          message: data?.message || '매매 복기 저장에 실패했습니다.',
+        })
+      }
+    } catch (err) {
+      setLogStatus({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? `매매 복기 저장 실패: ${err.message}`
+            : '매매 복기 저장 중 오류가 발생했습니다.',
+      })
+    } finally {
+      setLogSubmitLoading(false)
+    }
+  }
+
+  const handleSubmitVote = async (event) => {
+    event.preventDefault()
+    if (!user?.email) {
+      setVoteStatus({ type: 'error', message: '투표 및 한줄 평을 등록하려면 먼저 Google 로그인을 완료해 주세요.' })
+      return
+    }
+    if (!selectedVoteIpoId) {
+      setVoteStatus({ type: 'error', message: '투표할 공모주 종목을 선택해 주세요.' })
+      return
+    }
+
+    setVoteSubmitLoading(true)
+    setVoteStatus({ type: 'info', message: '투표 및 한줄 평을 저장하는 중입니다...' })
+
+    try {
+      const data = await postApi({
+        action: 'addVote',
+        user_email: user.email,
+        ipo_id: selectedVoteIpoId,
+        strategy: voteForm.strategy,
+        comment: voteForm.comment.trim(),
+      })
+
+      if (data?.status === 'ok') {
+        setVoteStatus({
+          type: 'success',
+          message: '매도 타이밍 투표와 한줄 평이 등록되었습니다.',
+        })
+        setVoteForm((prev) => ({ ...prev, comment: '' }))
+        await fetchVotes()
+      } else {
+        setVoteStatus({
+          type: 'error',
+          message: data?.message || '투표 등록에 실패했습니다.',
+        })
+      }
+    } catch (err) {
+      setVoteStatus({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? `투표 등록 실패: ${err.message}`
+            : '투표 등록 중 오류가 발생했습니다.',
+      })
+    } finally {
+      setVoteSubmitLoading(false)
+    }
+  }
+
+  const handleLikeVote = async (voteId) => {
+    if (!voteId || likingVoteId) return
+    setLikingVoteId(voteId)
+    try {
+      const data = await postApi({
+        action: 'likeVote',
+        vote_id: voteId,
+      })
+      if (data?.status === 'ok') {
+        setVotes((prev) =>
+          prev.map((item) => {
+            const currentId = item.vote_id ?? item.comment_id
+            if (currentId === voteId) {
+              return { ...item, likes: data.likes }
+            }
+            return item
+          }),
+        )
+      } else {
+        setVoteStatus({
+          type: 'error',
+          message: data?.message || '공감 처리에 실패했습니다.',
+        })
+      }
+    } catch (err) {
+      setVoteStatus({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? `공감 처리 실패: ${err.message}`
+            : '공감 처리 중 오류가 발생했습니다.',
+      })
+    } finally {
+      setLikingVoteId('')
+    }
+  }
+
+  // 개인 매매 복기 요약 통계
+  const logSummary = useMemo(() => {
+    if (logs.length === 0) {
+      return { count: 0, avgRate: null, totalProfit: null }
+    }
+    const rates = logs.map((l) => parseNumeric(l.profit_rate)).filter((v) => v !== null)
+    const avgRate = rates.length > 0 ? rates.reduce((sum, v) => sum + v, 0) / rates.length : null
+
+    let estimatedTotal = 0
+    let hasEstimate = false
+    logs.forEach((log) => {
+      const ipo = ipoMap.get(String(log.ipo_id ?? '').trim())
+      const offer = parseNumeric(ipo?.offer_price)
+      const sell = parseNumeric(log.sell_price)
+      const qty = parseNumeric(log.buy_qty ?? log.qty)
+      if (offer !== null && sell !== null && qty !== null) {
+        estimatedTotal += (sell - offer) * qty
+        hasEstimate = true
+      }
+    })
+
+    return {
+      count: logs.length,
+      avgRate,
+      totalProfit: hasEstimate ? estimatedTotal : null,
+    }
+  }, [logs, ipoMap])
+
+  // 종목별 투표 집계
+  const votesByIpoCount = useMemo(() => {
+    const counts = new Map()
+    votes.forEach((vote) => {
+      const key = String(vote.ipo_id ?? '').trim()
+      if (!key) return
+      counts.set(key, (counts.get(key) || 0) + 1)
+    })
+    return counts
+  }, [votes])
+
+  const filteredVotes = useMemo(() => {
+    const target = String(selectedVoteIpoId || '').trim()
+    const matched = target
+      ? votes.filter((vote) => String(vote.ipo_id ?? '').trim() === target)
+      : votes
+    return [...matched].sort((a, b) => {
+      const timeA = new Date(a.created_at || 0).getTime()
+      const timeB = new Date(b.created_at || 0).getTime()
+      return timeB - timeA
+    })
+  }, [votes, selectedVoteIpoId])
+
+  const voteStats = useMemo(() => {
+    const total = filteredVotes.length
+    return VOTE_STRATEGIES.map((strategy) => {
+      const count = filteredVotes.filter(
+        (vote) => (vote.strategy ?? vote.vote_type) === strategy.value,
+      ).length
+      const percent = total > 0 ? Math.round((count / total) * 100) : 0
+      return {
+        ...strategy,
+        count,
+        percent,
+      }
+    })
+  }, [filteredVotes])
+
+  const sortedLogs = useMemo(() => {
+    return [...logs].sort((a, b) => {
+      const timeA = new Date(a.created_at || 0).getTime()
+      const timeB = new Date(b.created_at || 0).getTime()
+      return timeB - timeA
+    })
+  }, [logs])
+
+  const selectedVoteIpo = ipoMap.get(selectedVoteIpoId) || null
+
   return (
     <div className="app-shell">
       <header className="page-header">
         <div className="page-title-group">
-          <h1 className="page-title">공모주 &amp; Google OAuth 연동 테스트</h1>
+          <h1 className="page-title">IPO-Log AI</h1>
           <p className="page-subtitle">
-            Google 로그인 ID 토큰 검증 및 Google Apps Script 공모주 목록 조회 화면
+            공모주 매매 복기 노트 및 종목별 매도 타이밍 투표
           </p>
         </div>
 
         <div className="env-pills" aria-label="환경 변수 설정 상태">
           <span className={`env-pill ${GOOGLE_CLIENT_ID ? 'is-ready' : ''}`}>
             <span className="env-dot" aria-hidden="true" />
-            OAuth Client ID {GOOGLE_CLIENT_ID ? '설정됨' : '미설정'}
+            OAuth {GOOGLE_CLIENT_ID ? '연결됨' : '미설정'}
           </span>
           <span className={`env-pill ${APPS_SCRIPT_URL ? 'is-ready' : ''}`}>
             <span className="env-dot" aria-hidden="true" />
-            Apps Script URL {APPS_SCRIPT_URL ? '설정됨' : '미설정'}
+            API {APPS_SCRIPT_URL ? '연결됨' : '미설정'}
           </span>
         </div>
       </header>
 
       <main className="main-stack">
+        {/* 로그인 섹션 */}
         <section className="panel" aria-labelledby="auth-section-title">
           <div className="panel-header">
             <div className="panel-heading">
               <h2 id="auth-section-title" className="panel-title">
-                Google OAuth 로그인
+                Google 계정 인증
               </h2>
               <p className="panel-caption">
-                로그인 성공 시 <code>POST /exec</code>로 <code>action: &quot;login&quot;</code>과{' '}
-                <code>id_token</code>을 전송합니다.
+                로그인 후 개인 매매 복기 저장과 종목별 매도 타이밍 투표에 참여할 수 있습니다.
               </p>
             </div>
           </div>
@@ -325,8 +827,8 @@ function App() {
               ) : (
                 <div className="auth-login-row">
                   <p className="auth-hint">
-                    Google 계정으로 로그인하면 발급된 ID 토큰을 Apps Script 백엔드에 전달해
-                    사용자 정보를 검증합니다.
+                    Google 계정으로 로그인하면 발급된 ID 토큰을 Apps Script 백엔드에서 검증한 뒤
+                    본인 전용 매매 기록을 불러옵니다.
                   </p>
                   <div className="google-btn-slot" id="google-login-container">
                     {GOOGLE_CLIENT_ID ? (
@@ -366,84 +868,704 @@ function App() {
           </div>
         </section>
 
-        <section className="panel" aria-labelledby="ipo-section-title">
-          <div className="panel-header">
-            <div className="panel-heading">
-              <h2 id="ipo-section-title" className="panel-title">
-                공모주 목록
-                {!iposLoading && !iposError && (
-                  <span className="count-badge">{ipos.length}건</span>
-                )}
-              </h2>
-              <p className="panel-caption">
-                <code>GET ?action=getIpos</code> 응답 데이터
-              </p>
-            </div>
+        {/* 탭 내비게이션 */}
+        <nav className="tab-nav" aria-label="주요 메뉴">
+          <button
+            type="button"
+            className={`tab-btn ${activeTab === 'ipos' ? 'is-active' : ''}`}
+            onClick={() => setActiveTab('ipos')}
+          >
+            공모주 목록
+            <span className="tab-count">{ipos.length}</span>
+          </button>
+          <button
+            type="button"
+            className={`tab-btn ${activeTab === 'logs' ? 'is-active' : ''}`}
+            onClick={() => setActiveTab('logs')}
+          >
+            매매 복기
+            <span className="tab-count">{logs.length}</span>
+          </button>
+          <button
+            type="button"
+            className={`tab-btn ${activeTab === 'votes' ? 'is-active' : ''}`}
+            onClick={() => setActiveTab('votes')}
+          >
+            투표 · 한줄 평
+            <span className="tab-count">{votes.length}</span>
+          </button>
+        </nav>
 
-            <div className="panel-actions">
-              <button
-                id="refresh-ipos-button"
-                type="button"
-                className="btn"
-                onClick={fetchIpos}
-                disabled={iposLoading}
-              >
-                {iposLoading ? '불러오는 중...' : '새로고침'}
-              </button>
-            </div>
-          </div>
-
-          <div className="panel-body panel-body-flush">
-            {iposLoading ? (
-              <div className="skeleton-list" aria-label="공모주 목록을 불러오는 중">
-                <div className="skeleton-row" />
-                <div className="skeleton-row" />
-                <div className="skeleton-row" />
-              </div>
-            ) : iposError ? (
-              <div className="panel-body">
-                <div id="ipo-error-message" className="status-banner error" role="alert">
-                  <span className="status-icon" aria-hidden="true">
-                    !
-                  </span>
-                  <div>{iposError}</div>
-                </div>
-              </div>
-            ) : ipos.length === 0 ? (
-              <div className="empty-state">
-                <p className="empty-state-title">표시할 공모주 데이터가 없습니다.</p>
-                <p className="empty-state-desc">
-                  Apps Script의 <code>getIpos</code> 응답에 항목이 추가되면 여기에 표시됩니다.
+        {/* 탭 1: 공모주 목록 */}
+        {activeTab === 'ipos' && (
+          <section className="panel" aria-labelledby="ipo-section-title">
+            <div className="panel-header">
+              <div className="panel-heading">
+                <h2 id="ipo-section-title" className="panel-title">
+                  공모주 목록
+                  {!iposLoading && !iposError && (
+                    <span className="count-badge">{ipos.length}건</span>
+                  )}
+                </h2>
+                <p className="panel-caption">
+                  종목별 복기 기록 작성 또는 매도 타이밍 투표 화면으로 바로 이동할 수 있습니다.
                 </p>
               </div>
-            ) : (
-              <div className="table-scroll">
-                <table className="ipo-table" id="ipo-list-table">
-                  <thead>
-                    <tr>
-                      <th scope="col">종목명</th>
-                      <th scope="col">상장일</th>
-                      <th scope="col" className="col-numeric">
-                        공모가
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {ipos.map((ipo, index) => (
-                      <tr key={`${ipo.stock_name ?? 'ipo'}-${ipo.listing_date ?? index}-${index}`}>
-                        <td className="stock-name">{ipo.stock_name || '-'}</td>
-                        <td className="listing-date">{ipo.listing_date || '-'}</td>
-                        <td className="col-numeric offer-price">
-                          {formatOfferPrice(ipo.offer_price)}
-                        </td>
+
+              <div className="panel-actions">
+                <button
+                  id="refresh-ipos-button"
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    fetchIpos()
+                    fetchVotes()
+                  }}
+                  disabled={iposLoading}
+                >
+                  {iposLoading ? '불러오는 중...' : '새로고침'}
+                </button>
+              </div>
+            </div>
+
+            <div className="panel-body panel-body-flush">
+              {iposLoading ? (
+                <div className="skeleton-list" aria-label="공모주 목록을 불러오는 중">
+                  <div className="skeleton-row" />
+                  <div className="skeleton-row" />
+                  <div className="skeleton-row" />
+                </div>
+              ) : iposError ? (
+                <div className="panel-body">
+                  <div id="ipo-error-message" className="status-banner error" role="alert">
+                    <span className="status-icon" aria-hidden="true">
+                      !
+                    </span>
+                    <div>{iposError}</div>
+                  </div>
+                </div>
+              ) : ipos.length === 0 ? (
+                <div className="empty-state">
+                  <p className="empty-state-title">표시할 공모주 데이터가 없습니다.</p>
+                  <p className="empty-state-desc">
+                    Google Sheets <code>IPO_List</code> 시트에 종목을 추가한 뒤 새로고침하세요.
+                  </p>
+                </div>
+              ) : (
+                <div className="table-scroll">
+                  <table className="ipo-table" id="ipo-list-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">종목명</th>
+                        <th scope="col">상장일</th>
+                        <th scope="col" className="col-numeric">
+                          공모가
+                        </th>
+                        <th scope="col" className="col-actions">
+                          바로가기
+                        </th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {ipos.map((ipo, index) => {
+                        const ipoKey = getIpoKey(ipo, index)
+                        const voteCount = votesByIpoCount.get(ipoKey) || 0
+                        return (
+                          <tr key={`${ipoKey}-${index}`}>
+                            <td className="stock-name">
+                              <div>{ipo.stock_name || '-'}</div>
+                              {ipo.ipo_id && <div className="cell-sub">{ipo.ipo_id}</div>}
+                            </td>
+                            <td className="listing-date">{formatListingDate(ipo.listing_date)}</td>
+                            <td className="col-numeric offer-price">
+                              {formatOfferPrice(ipo.offer_price)}
+                            </td>
+                            <td className="col-actions">
+                              <div className="row-actions">
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  onClick={() => handleJumpToLog(ipoKey)}
+                                >
+                                  복기 작성
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-primary-outline"
+                                  onClick={() => handleJumpToVote(ipoKey)}
+                                >
+                                  투표 ({voteCount})
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* 탭 2: 개인 매매 복기 */}
+        {activeTab === 'logs' && (
+          <div className="section-stack">
+            {!user && (
+              <div className="status-banner warning" role="status">
+                <span className="status-icon" aria-hidden="true">
+                  !
+                </span>
+                <div>
+                  개인 매매 복기 기록은 로그인한 계정의 이메일 기준으로 분리 조회·저장됩니다. 상단
+                  Google 계정 인증 영역에서 먼저 로그인해 주세요.
+                </div>
               </div>
             )}
+
+            {/* 요약 지표 */}
+            <div className="summary-grid">
+              <div className="summary-card">
+                <span className="summary-label">누적 복기 건수</span>
+                <strong className="summary-value">{logSummary.count}건</strong>
+              </div>
+              <div className="summary-card">
+                <span className="summary-label">평균 수익률</span>
+                <strong
+                  className={`summary-value ${
+                    logSummary.avgRate > 0
+                      ? 'text-profit'
+                      : logSummary.avgRate < 0
+                        ? 'text-loss'
+                        : ''
+                  }`}
+                >
+                  {logSummary.avgRate === null ? '-' : formatProfitRate(logSummary.avgRate)}
+                </strong>
+              </div>
+              <div className="summary-card">
+                <span className="summary-label">추정 실현 손익</span>
+                <strong
+                  className={`summary-value ${
+                    logSummary.totalProfit > 0
+                      ? 'text-profit'
+                      : logSummary.totalProfit < 0
+                        ? 'text-loss'
+                        : ''
+                  }`}
+                >
+                  {logSummary.totalProfit === null
+                    ? '-'
+                    : `${logSummary.totalProfit > 0 ? '+' : ''}${Math.round(
+                        logSummary.totalProfit,
+                      ).toLocaleString('ko-KR')}원`}
+                </strong>
+              </div>
+            </div>
+
+            {/* 매매 복기 작성 폼 */}
+            <section className="panel" aria-labelledby="log-form-title">
+              <div className="panel-header">
+                <div className="panel-heading">
+                  <h2 id="log-form-title" className="panel-title">
+                    매매 복기 기록 추가
+                  </h2>
+                  <p className="panel-caption">
+                    종목과 매도가를 입력하면 공모가 대비 수익률이 자동 계산됩니다.
+                  </p>
+                </div>
+              </div>
+
+              <div className="panel-body">
+                <form className="form-grid" onSubmit={handleSubmitLog}>
+                  <div className="form-field form-field-full">
+                    <label className="form-label" htmlFor="log-ipo-select">
+                      공모주 종목
+                    </label>
+                    <select
+                      id="log-ipo-select"
+                      className="form-control"
+                      value={logForm.ipo_id}
+                      onChange={(e) => {
+                        setProfitManual(false)
+                        setLogForm((prev) => ({ ...prev, ipo_id: e.target.value }))
+                      }}
+                      disabled={ipos.length === 0}
+                    >
+                      {ipos.length === 0 ? (
+                        <option value="">불러온 공모주 종목이 없습니다</option>
+                      ) : (
+                        ipos.map((ipo, index) => {
+                          const key = getIpoKey(ipo, index)
+                          return (
+                            <option key={`${key}-${index}`} value={key}>
+                              {ipo.stock_name || key} (공모가 {formatOfferPrice(ipo.offer_price)} ·
+                              상장일 {formatListingDate(ipo.listing_date)})
+                            </option>
+                          )
+                        })
+                      )}
+                    </select>
+                  </div>
+
+                  <div className="form-field">
+                    <label className="form-label" htmlFor="log-buy-qty">
+                      배정 수량 (주)
+                    </label>
+                    <input
+                      id="log-buy-qty"
+                      type="number"
+                      min="1"
+                      step="1"
+                      className="form-control"
+                      placeholder="예: 3"
+                      value={logForm.buy_qty}
+                      onChange={(e) =>
+                        setLogForm((prev) => ({ ...prev, buy_qty: e.target.value }))
+                      }
+                      required
+                    />
+                  </div>
+
+                  <div className="form-field">
+                    <label className="form-label" htmlFor="log-sell-price">
+                      매도가 (원)
+                    </label>
+                    <input
+                      id="log-sell-price"
+                      type="number"
+                      min="0"
+                      step="10"
+                      className="form-control"
+                      placeholder={
+                        selectedLogOfferPrice
+                          ? `공모가 ${selectedLogOfferPrice.toLocaleString('ko-KR')}원`
+                          : '예: 24500'
+                      }
+                      value={logForm.sell_price}
+                      onChange={(e) => {
+                        setProfitManual(false)
+                        setLogForm((prev) => ({ ...prev, sell_price: e.target.value }))
+                      }}
+                      required
+                    />
+                  </div>
+
+                  <div className="form-field">
+                    <label className="form-label" htmlFor="log-profit-rate">
+                      수익률 (%)
+                    </label>
+                    <input
+                      id="log-profit-rate"
+                      type="number"
+                      step="0.01"
+                      className="form-control"
+                      placeholder="자동 계산"
+                      value={logForm.profit_rate}
+                      onChange={(e) => {
+                        setProfitManual(true)
+                        setLogForm((prev) => ({ ...prev, profit_rate: e.target.value }))
+                      }}
+                    />
+                  </div>
+
+                  <div className="form-field form-field-full">
+                    <label className="form-label" htmlFor="log-memo">
+                      매매 판단 근거 및 복기 메모
+                    </label>
+                    <textarea
+                      id="log-memo"
+                      rows={3}
+                      className="form-control form-textarea"
+                      placeholder="예: 시초가 체결강도가 약해 9시 5분 전량 매도. 다음에는 호가 잔량 변화를 10분 이상 관찰할 것."
+                      value={logForm.memo}
+                      onChange={(e) => setLogForm((prev) => ({ ...prev, memo: e.target.value }))}
+                    />
+                  </div>
+
+                  <div className="form-actions form-field-full">
+                    <button
+                      type="submit"
+                      className="btn btn-primary"
+                      disabled={!user || logSubmitLoading || ipos.length === 0}
+                    >
+                      {logSubmitLoading ? '저장 중...' : '매매 복기 저장'}
+                    </button>
+                  </div>
+                </form>
+
+                {logStatus && (
+                  <div className={`status-banner ${logStatus.type} form-feedback`} role="status">
+                    <span className="status-icon" aria-hidden="true">
+                      {logStatus.type === 'success'
+                        ? '✓'
+                        : logStatus.type === 'error'
+                          ? '!'
+                          : 'i'}
+                    </span>
+                    <div>{logStatus.message}</div>
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* 내 매매 복기 목록 */}
+            <section className="panel" aria-labelledby="log-list-title">
+              <div className="panel-header">
+                <div className="panel-heading">
+                  <h2 id="log-list-title" className="panel-title">
+                    내 매매 복기 목록
+                    <span className="count-badge">{sortedLogs.length}건</span>
+                  </h2>
+                  <p className="panel-caption">
+                    <code>GET ?action=getLogs</code> 본인 계정 조회 결과
+                  </p>
+                </div>
+
+                <div className="panel-actions">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => user?.email && fetchLogs(user.email)}
+                    disabled={!user || logsLoading}
+                  >
+                    {logsLoading ? '불러오는 중...' : '새로고침'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="panel-body panel-body-flush">
+                {!user ? (
+                  <div className="empty-state">
+                    <p className="empty-state-title">로그인이 필요합니다.</p>
+                    <p className="empty-state-desc">
+                      Google 로그인을 완료하면 저장된 본인 매매 복기 목록이 표시됩니다.
+                    </p>
+                  </div>
+                ) : logsLoading ? (
+                  <div className="skeleton-list">
+                    <div className="skeleton-row" />
+                    <div className="skeleton-row" />
+                  </div>
+                ) : logsError ? (
+                  <div className="panel-body">
+                    <div className="status-banner error" role="alert">
+                      <span className="status-icon" aria-hidden="true">
+                        !
+                      </span>
+                      <div>{logsError}</div>
+                    </div>
+                  </div>
+                ) : sortedLogs.length === 0 ? (
+                  <div className="empty-state">
+                    <p className="empty-state-title">등록된 매매 복기 기록이 없습니다.</p>
+                    <p className="empty-state-desc">
+                      위 입력 폼에서 첫 번째 공모주 매매 복기를 기록해 보세요.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="card-list">
+                    {sortedLogs.map((log, index) => {
+                      const rateNum = parseNumeric(log.profit_rate)
+                      const qty = log.buy_qty ?? log.qty
+                      const stockTitle =
+                        log.stock_name ||
+                        ipoMap.get(String(log.ipo_id ?? '').trim())?.stock_name ||
+                        log.ipo_id ||
+                        '종목 미상'
+                      return (
+                        <article
+                          key={`${log.log_id || 'log'}-${index}`}
+                          className="record-card"
+                        >
+                          <div className="record-card-top">
+                            <div>
+                              <h3 className="record-title">{stockTitle}</h3>
+                              <span className="record-meta">
+                                {formatDateTimeKst(log.created_at)}
+                              </span>
+                            </div>
+                            <span
+                              className={`rate-badge ${
+                                rateNum > 0
+                                  ? 'is-profit'
+                                  : rateNum < 0
+                                    ? 'is-loss'
+                                    : ''
+                              }`}
+                            >
+                              {formatProfitRate(log.profit_rate)}
+                            </span>
+                          </div>
+
+                          <div className="record-metrics">
+                            <span>배정 수량: {qty ? `${Number(qty).toLocaleString('ko-KR')}주` : '-'}</span>
+                            <span>매도가: {formatOfferPrice(log.sell_price)}</span>
+                          </div>
+
+                          {log.memo && <p className="record-memo">{log.memo}</p>}
+                        </article>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            </section>
           </div>
-        </section>
+        )}
+
+        {/* 탭 3: 종목별 매도 타이밍 투표 및 한줄 평 */}
+        {activeTab === 'votes' && (
+          <div className="section-stack">
+            {/* 종목 선택 및 투표 현황 */}
+            <section className="panel" aria-labelledby="vote-stats-title">
+              <div className="panel-header">
+                <div className="panel-heading">
+                  <h2 id="vote-stats-title" className="panel-title">
+                    종목별 매도 타이밍 투표 현황
+                  </h2>
+                  <p className="panel-caption">
+                    종목을 선택해 전체 참여자의 매도 전략 비율과 한줄 평을 확인합니다.
+                  </p>
+                </div>
+
+                <div className="panel-actions">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={fetchVotes}
+                    disabled={votesLoading}
+                  >
+                    {votesLoading ? '불러오는 중...' : '새로고침'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="panel-body">
+                <div className="form-field">
+                  <label className="form-label" htmlFor="vote-ipo-select">
+                    대상 공모주 선택
+                  </label>
+                  <select
+                    id="vote-ipo-select"
+                    className="form-control"
+                    value={selectedVoteIpoId}
+                    onChange={(e) => {
+                      setSelectedVoteIpoId(e.target.value)
+                      setVoteStatus(null)
+                    }}
+                    disabled={ipos.length === 0}
+                  >
+                    {ipos.length === 0 ? (
+                      <option value="">불러온 공모주 종목이 없습니다</option>
+                    ) : (
+                      ipos.map((ipo, index) => {
+                        const key = getIpoKey(ipo, index)
+                        const count = votesByIpoCount.get(key) || 0
+                        return (
+                          <option key={`${key}-${index}`} value={key}>
+                            {ipo.stock_name || key} (상장일 {formatListingDate(ipo.listing_date)} ·
+                            투표 {count}건)
+                          </option>
+                        )
+                      })
+                    )}
+                  </select>
+                </div>
+
+                {selectedVoteIpo && (
+                  <div className="selected-ipo-strip">
+                    <span>
+                      <strong>{selectedVoteIpo.stock_name}</strong>
+                    </span>
+                    <span>공모가 {formatOfferPrice(selectedVoteIpo.offer_price)}</span>
+                    <span>상장일 {formatListingDate(selectedVoteIpo.listing_date)}</span>
+                    <span>총 참여 {filteredVotes.length}건</span>
+                  </div>
+                )}
+
+                <div className="vote-bars">
+                  {voteStats.map((stat) => (
+                    <div key={stat.value} className="vote-bar-item">
+                      <div className="vote-bar-header">
+                        <span className="vote-bar-label">{stat.label}</span>
+                        <span className="vote-bar-metric">
+                          {stat.count}표 ({stat.percent}%)
+                        </span>
+                      </div>
+                      <div className="vote-bar-track" role="progressbar" aria-valuenow={stat.percent} aria-valuemin={0} aria-valuemax={100}>
+                        <div className="vote-bar-fill" style={{ width: `${stat.percent}%` }} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </section>
+
+            {/* 투표 참여 폼 */}
+            <section className="panel" aria-labelledby="vote-form-title">
+              <div className="panel-header">
+                <div className="panel-heading">
+                  <h2 id="vote-form-title" className="panel-title">
+                    매도 전략 투표 및 한줄 평 작성
+                  </h2>
+                  <p className="panel-caption">
+                    {selectedVoteIpo
+                      ? `${selectedVoteIpo.stock_name} 종목에 대한 본인의 매도 전략과 의견을 남깁니다.`
+                      : '대상 공모주를 선택한 뒤 참여할 수 있습니다.'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="panel-body">
+                {!user && (
+                  <div className="status-banner warning" role="status" style={{ marginBottom: '16px' }}>
+                    <span className="status-icon" aria-hidden="true">
+                      !
+                    </span>
+                    <div>투표와 한줄 평을 등록하려면 상단에서 Google 로그인을 먼저 진행해 주세요.</div>
+                  </div>
+                )}
+
+                <form className="form-grid" onSubmit={handleSubmitVote}>
+                  <div className="form-field form-field-full">
+                    <span className="form-label">매도 전략 선택</span>
+                    <div className="strategy-grid">
+                      {VOTE_STRATEGIES.map((option) => (
+                        <button
+                          key={option.value}
+                          type="button"
+                          className={`strategy-option ${
+                            voteForm.strategy === option.value ? 'is-selected' : ''
+                          }`}
+                          onClick={() =>
+                            setVoteForm((prev) => ({ ...prev, strategy: option.value }))
+                          }
+                        >
+                          <span className="strategy-name">{option.label}</span>
+                          <span className="strategy-desc">{option.desc}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="form-field form-field-full">
+                    <label className="form-label" htmlFor="vote-comment">
+                      한줄 평 (선택)
+                    </label>
+                    <input
+                      id="vote-comment"
+                      type="text"
+                      maxLength={140}
+                      className="form-control"
+                      placeholder="예: 의무보유확약 비율이 낮아 시초가 대응이 유리해 보입니다."
+                      value={voteForm.comment}
+                      onChange={(e) =>
+                        setVoteForm((prev) => ({ ...prev, comment: e.target.value }))
+                      }
+                    />
+                  </div>
+
+                  <div className="form-actions form-field-full">
+                    <button
+                      type="submit"
+                      className="btn btn-primary"
+                      disabled={!user || voteSubmitLoading || !selectedVoteIpoId}
+                    >
+                      {voteSubmitLoading ? '등록 중...' : '투표 및 한줄 평 등록'}
+                    </button>
+                  </div>
+                </form>
+
+                {voteStatus && (
+                  <div className={`status-banner ${voteStatus.type} form-feedback`} role="status">
+                    <span className="status-icon" aria-hidden="true">
+                      {voteStatus.type === 'success'
+                        ? '✓'
+                        : voteStatus.type === 'error'
+                          ? '!'
+                          : 'i'}
+                    </span>
+                    <div>{voteStatus.message}</div>
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* 한줄 평 피드 */}
+            <section className="panel" aria-labelledby="vote-feed-title">
+              <div className="panel-header">
+                <div className="panel-heading">
+                  <h2 id="vote-feed-title" className="panel-title">
+                    참여자 한줄 평
+                    <span className="count-badge">{filteredVotes.length}건</span>
+                  </h2>
+                  <p className="panel-caption">
+                    공감 버튼을 눌러 다른 이용자의 의견에 반응할 수 있습니다.
+                  </p>
+                </div>
+              </div>
+
+              <div className="panel-body panel-body-flush">
+                {votesLoading ? (
+                  <div className="skeleton-list">
+                    <div className="skeleton-row" />
+                    <div className="skeleton-row" />
+                  </div>
+                ) : votesError ? (
+                  <div className="panel-body">
+                    <div className="status-banner error" role="alert">
+                      <span className="status-icon" aria-hidden="true">
+                        !
+                      </span>
+                      <div>{votesError}</div>
+                    </div>
+                  </div>
+                ) : filteredVotes.length === 0 ? (
+                  <div className="empty-state">
+                    <p className="empty-state-title">아직 등록된 투표와 한줄 평이 없습니다.</p>
+                    <p className="empty-state-desc">
+                      이 종목에 대한 첫 번째 매도 타이밍 의견을 등록해 보세요.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="card-list">
+                    {filteredVotes.map((vote, index) => {
+                      const voteId = vote.vote_id ?? vote.comment_id
+                      const strategyLabel = vote.strategy ?? vote.vote_type ?? '전략 미지정'
+                      const likeCount = Number(vote.likes) || 0
+                      return (
+                        <article key={`${voteId || 'vote'}-${index}`} className="record-card">
+                          <div className="record-card-top">
+                            <div className="vote-meta-group">
+                              <span className="strategy-pill">{strategyLabel}</span>
+                              <span className="record-meta">{maskEmail(vote.user_email)}</span>
+                              <span className="record-meta">
+                                {formatDateTimeKst(vote.created_at)}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={() => handleLikeVote(voteId)}
+                              disabled={!voteId || likingVoteId === voteId}
+                            >
+                              {likingVoteId === voteId ? '처리 중...' : `공감 ${likeCount}`}
+                            </button>
+                          </div>
+                          <p className="record-memo">
+                            {vote.comment ? vote.comment : '(한줄 평 없이 전략만 투표함)'}
+                          </p>
+                        </article>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            </section>
+          </div>
+        )}
       </main>
     </div>
   )
