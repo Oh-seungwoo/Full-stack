@@ -190,6 +190,10 @@
   margin-top: 16px;
 }
 
+.list-status-wrap {
+  padding: 14px 24px 0;
+}
+
 .status-banner.info {
   background: var(--accent-soft);
   color: var(--accent-hover);
@@ -570,12 +574,23 @@
   border-bottom: none;
 }
 
+.record-card.is-editing {
+  background: var(--bg-subtle);
+}
+
 .record-card-top {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 10px;
+}
+
+.record-card-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
 .record-title {
@@ -606,6 +621,38 @@
   color: var(--text-primary);
   line-height: 1.55;
   white-space: pre-wrap;
+}
+
+.inline-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.inline-edit-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.inline-edit-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+  border: 1px solid #bfdbfe;
+}
+
+.inline-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .rate-badge {
@@ -830,6 +877,10 @@
   .panel-body,
   .record-card {
     padding: 16px;
+  }
+
+  .list-status-wrap {
+    padding: 12px 16px 0;
   }
 
   .ipo-table thead th,

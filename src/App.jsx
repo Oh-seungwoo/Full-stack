@@ -189,7 +189,7 @@ function App() {
   const [authLoading, setAuthLoading] = useState(false)
   const [authStatus, setAuthStatus] = useState(null)
 
-  // 개인 매매 복기 상태
+  // 개인 매매 복기 상태 (조회 / 추가 / 수정 / 삭제)
   const [logs, setLogs] = useState([])
   const [logsLoading, setLogsLoading] = useState(false)
   const [logsError, setLogsError] = useState('')
@@ -203,6 +203,20 @@ function App() {
     memo: '',
   })
   const [profitManual, setProfitManual] = useState(false)
+
+  const [editingLogId, setEditingLogId] = useState(null)
+  const [editForm, setEditForm] = useState({
+    ipo_id: '',
+    stock_name: '',
+    buy_qty: '',
+    sell_price: '',
+    profit_rate: '',
+    memo: '',
+  })
+  const [editProfitManual, setEditProfitManual] = useState(true)
+  const [editSubmitLoading, setEditSubmitLoading] = useState(false)
+  const [deletingLogId, setDeletingLogId] = useState('')
+  const [logListStatus, setLogListStatus] = useState(null)
 
   // 투표 및 한줄 평 상태
   const [votes, setVotes] = useState([])
@@ -225,7 +239,7 @@ function App() {
     return map
   }, [ipos])
 
-  // 공모주 목록 + 전체 투표 초기 조회
+  // 공모주 목록 + 전체 투표 조회
   const fetchIpos = useCallback(async () => {
     if (!APPS_SCRIPT_URL) {
       setIpos([])
@@ -255,34 +269,42 @@ function App() {
     }
   }, [])
 
-  const fetchVotes = useCallback(async () => {
-    if (!APPS_SCRIPT_URL) {
-      setVotes([])
-      setVotesError(MISSING_APPS_SCRIPT_MSG)
-      return
-    }
-    setVotesLoading(true)
-    setVotesError('')
-    try {
-      const data = await getApi({ action: 'getVotes' })
-      const { items, error } = extractArrayPayload(data, '투표 목록을 불러오지 못했습니다.')
-      if (error) {
+  const fetchVotes = useCallback(
+    async (emailOverride) => {
+      if (!APPS_SCRIPT_URL) {
         setVotes([])
-        setVotesError(error)
-      } else {
-        setVotes(items)
+        setVotesError(MISSING_APPS_SCRIPT_MSG)
+        return
       }
-    } catch (err) {
-      setVotes([])
-      setVotesError(
-        err instanceof Error
-          ? `투표 목록 조회 실패: ${err.message}`
-          : '투표 목록 조회 중 알 수 없는 오류가 발생했습니다.',
-      )
-    } finally {
-      setVotesLoading(false)
-    }
-  }, [])
+      setVotesLoading(true)
+      setVotesError('')
+      try {
+        const targetEmail =
+          typeof emailOverride === 'string' ? emailOverride : user?.email || ''
+        const params = targetEmail
+          ? { action: 'getVotes', email: targetEmail }
+          : { action: 'getVotes' }
+        const data = await getApi(params)
+        const { items, error } = extractArrayPayload(data, '투표 목록을 불러오지 못했습니다.')
+        if (error) {
+          setVotes([])
+          setVotesError(error)
+        } else {
+          setVotes(items)
+        }
+      } catch (err) {
+        setVotes([])
+        setVotesError(
+          err instanceof Error
+            ? `투표 목록 조회 실패: ${err.message}`
+            : '투표 목록 조회 중 알 수 없는 오류가 발생했습니다.',
+        )
+      } finally {
+        setVotesLoading(false)
+      }
+    },
+    [user?.email],
+  )
 
   const fetchLogs = useCallback(async (email) => {
     if (!APPS_SCRIPT_URL || !email) {
@@ -385,17 +407,19 @@ function App() {
     setSelectedVoteIpoId((prev) => (prev ? prev : firstKey))
   }, [ipos])
 
-  // 로그인 상태 변경 시 개인 매매 복기 조회
+  // 로그인 상태 변경 시 개인 매매 복기 및 본인 공감 상태 조회
   useEffect(() => {
     if (user?.email) {
       fetchLogs(user.email)
+      fetchVotes(user.email)
     } else {
       setLogs([])
       setLogsError('')
+      setVotes((prev) => prev.map((item) => ({ ...item, liked_by_me: false })))
     }
-  }, [user?.email, fetchLogs])
+  }, [user?.email, fetchLogs, fetchVotes])
 
-  // 선택된 종목의 공모가와 입력 매도가를 기준으로 수익률 자동 계산
+  // 추가 폼: 선택 종목 공모가 대비 수익률 자동 계산
   const selectedLogIpo = ipoMap.get(logForm.ipo_id) || null
   const selectedLogOfferPrice = parseNumeric(selectedLogIpo?.offer_price)
 
@@ -407,6 +431,19 @@ function App() {
       setLogForm((prev) => ({ ...prev, profit_rate: rate.toFixed(2) }))
     }
   }, [logForm.sell_price, selectedLogOfferPrice, profitManual])
+
+  // 수정 폼: 종목 또는 매도가 변경 시 수익률 자동 계산
+  const selectedEditIpo = ipoMap.get(editForm.ipo_id) || null
+  const selectedEditOfferPrice = parseNumeric(selectedEditIpo?.offer_price)
+
+  useEffect(() => {
+    if (!editingLogId || editProfitManual) return
+    const sellPrice = parseNumeric(editForm.sell_price)
+    if (selectedEditOfferPrice && selectedEditOfferPrice > 0 && sellPrice !== null) {
+      const rate = ((sellPrice - selectedEditOfferPrice) / selectedEditOfferPrice) * 100
+      setEditForm((prev) => ({ ...prev, profit_rate: rate.toFixed(2) }))
+    }
+  }, [editingLogId, editForm.sell_price, selectedEditOfferPrice, editProfitManual])
 
   const handleGoogleSuccess = async (credentialResponse) => {
     const idToken = credentialResponse?.credential
@@ -480,6 +517,8 @@ function App() {
     setUser(null)
     setLogs([])
     setLogStatus(null)
+    setLogListStatus(null)
+    setEditingLogId(null)
     setVoteStatus(null)
     setAuthStatus({
       type: 'info',
@@ -505,6 +544,7 @@ function App() {
     setActiveTab('votes')
   }
 
+  // 매매 복기 추가 (Create)
   const handleSubmitLog = async (event) => {
     event.preventDefault()
     if (!user?.email) {
@@ -577,6 +617,145 @@ function App() {
     }
   }
 
+  // 매매 복기 수정 시작
+  const handleStartEditLog = (log) => {
+    if (!log?.log_id) return
+    const ipoIdStr = String(log.ipo_id ?? '').trim()
+    setEditingLogId(log.log_id)
+    setEditForm({
+      ipo_id: ipoIdStr,
+      stock_name: log.stock_name || ipoMap.get(ipoIdStr)?.stock_name || ipoIdStr,
+      buy_qty: String(log.buy_qty ?? log.qty ?? ''),
+      sell_price: String(log.sell_price ?? ''),
+      profit_rate: String(log.profit_rate ?? ''),
+      memo: String(log.memo ?? ''),
+    })
+    setEditProfitManual(true)
+    setLogListStatus(null)
+  }
+
+  const handleCancelEditLog = () => {
+    setEditingLogId(null)
+    setEditProfitManual(true)
+  }
+
+  // 매매 복기 수정 저장 (Update)
+  const handleUpdateLog = async (event) => {
+    event.preventDefault()
+    if (!user?.email || !editingLogId) return
+
+    const buyQty = parseNumeric(editForm.buy_qty)
+    const sellPrice = parseNumeric(editForm.sell_price)
+    const profitRate = parseNumeric(editForm.profit_rate)
+
+    if (buyQty === null || buyQty <= 0) {
+      setLogListStatus({ type: 'error', message: '배정 수량은 1 이상의 숫자로 입력해 주세요.' })
+      return
+    }
+    if (sellPrice === null || sellPrice < 0) {
+      setLogListStatus({ type: 'error', message: '매도가는 0 이상의 숫자로 입력해 주세요.' })
+      return
+    }
+
+    const matchedIpo = ipoMap.get(editForm.ipo_id)
+    const stockName = matchedIpo?.stock_name || editForm.stock_name || editForm.ipo_id
+
+    setEditSubmitLoading(true)
+    setLogListStatus({ type: 'info', message: '매매 복기 기록을 수정하는 중입니다...' })
+
+    try {
+      const data = await postApi({
+        action: 'updateLog',
+        log_id: editingLogId,
+        user_email: user.email,
+        ipo_id: editForm.ipo_id,
+        stock_name: stockName,
+        buy_qty: buyQty,
+        sell_price: sellPrice,
+        profit_rate: profitRate ?? 0,
+        memo: editForm.memo.trim(),
+      })
+
+      if (data?.status === 'ok') {
+        setEditingLogId(null)
+        setLogListStatus({
+          type: 'success',
+          message: '매매 복기 기록이 수정되었습니다.',
+        })
+        await fetchLogs(user.email)
+      } else {
+        setLogListStatus({
+          type: 'error',
+          message: data?.message || '매매 복기 수정에 실패했습니다.',
+        })
+      }
+    } catch (err) {
+      setLogListStatus({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? `매매 복기 수정 실패: ${err.message}`
+            : '매매 복기 수정 중 오류가 발생했습니다.',
+      })
+    } finally {
+      setEditSubmitLoading(false)
+    }
+  }
+
+  // 매매 복기 삭제 (Delete)
+  const handleDeleteLog = async (log) => {
+    if (!user?.email || !log?.log_id || deletingLogId) return
+
+    const stockTitle =
+      log.stock_name ||
+      ipoMap.get(String(log.ipo_id ?? '').trim())?.stock_name ||
+      log.ipo_id ||
+      '해당 종목'
+
+    const confirmed = window.confirm(
+      `[${stockTitle}] 매매 복기 기록을 삭제하시겠습니까?\n삭제된 기록은 복구할 수 없습니다.`,
+    )
+    if (!confirmed) return
+
+    setDeletingLogId(log.log_id)
+    setLogListStatus({ type: 'info', message: '매매 복기 기록을 삭제하는 중입니다...' })
+
+    try {
+      const data = await postApi({
+        action: 'deleteLog',
+        log_id: log.log_id,
+        user_email: user.email,
+      })
+
+      if (data?.status === 'ok') {
+        if (editingLogId === log.log_id) {
+          setEditingLogId(null)
+        }
+        setLogListStatus({
+          type: 'success',
+          message: `[${stockTitle}] 매매 복기 기록이 삭제되었습니다.`,
+        })
+        await fetchLogs(user.email)
+      } else {
+        setLogListStatus({
+          type: 'error',
+          message: data?.message || '매매 복기 삭제에 실패했습니다.',
+        })
+      }
+    } catch (err) {
+      setLogListStatus({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? `매매 복기 삭제 실패: ${err.message}`
+            : '매매 복기 삭제 중 오류가 발생했습니다.',
+      })
+    } finally {
+      setDeletingLogId('')
+    }
+  }
+
+  // 투표 및 한줄 평 등록
   const handleSubmitVote = async (event) => {
     event.preventDefault()
     if (!user?.email) {
@@ -628,22 +807,35 @@ function App() {
 
   const handleLikeVote = async (voteId) => {
     if (!voteId || likingVoteId) return
+    if (!user?.email) {
+      setVoteStatus({
+        type: 'error',
+        message: '공감 기능을 사용하려면 먼저 Google 로그인을 완료해 주세요.',
+      })
+      return
+    }
     setLikingVoteId(voteId)
     try {
       const data = await postApi({
         action: 'likeVote',
         vote_id: voteId,
+        user_email: user.email,
       })
       if (data?.status === 'ok') {
         setVotes((prev) =>
           prev.map((item) => {
             const currentId = item.vote_id ?? item.comment_id
             if (currentId === voteId) {
-              return { ...item, likes: data.likes }
+              return {
+                ...item,
+                likes: data.likes,
+                liked_by_me: Boolean(data.liked),
+              }
             }
             return item
           }),
         )
+        setVoteStatus(null)
       } else {
         setVoteStatus({
           type: 'error',
@@ -770,7 +962,7 @@ function App() {
                 Google 계정 인증
               </h2>
               <p className="panel-caption">
-                로그인 후 개인 매매 복기 저장과 종목별 매도 타이밍 투표에 참여할 수 있습니다.
+                로그인 후 개인 매매 복기 관리(등록·수정·삭제)와 종목별 매도 타이밍 투표에 참여할 수 있습니다.
               </p>
             </div>
           </div>
@@ -1210,7 +1402,7 @@ function App() {
               </div>
             </section>
 
-            {/* 내 매매 복기 목록 */}
+            {/* 내 매매 복기 목록 (조회 / 수정 / 삭제) */}
             <section className="panel" aria-labelledby="log-list-title">
               <div className="panel-header">
                 <div className="panel-heading">
@@ -1219,7 +1411,7 @@ function App() {
                     <span className="count-badge">{sortedLogs.length}건</span>
                   </h2>
                   <p className="panel-caption">
-                    <code>GET ?action=getLogs</code> 본인 계정 조회 결과
+                    저장된 매매 복기 기록을 조회, 수정하거나 삭제할 수 있습니다.
                   </p>
                 </div>
 
@@ -1234,6 +1426,21 @@ function App() {
                   </button>
                 </div>
               </div>
+
+              {logListStatus && (
+                <div className="list-status-wrap">
+                  <div className={`status-banner ${logListStatus.type}`} role="status">
+                    <span className="status-icon" aria-hidden="true">
+                      {logListStatus.type === 'success'
+                        ? '✓'
+                        : logListStatus.type === 'error'
+                          ? '!'
+                          : 'i'}
+                    </span>
+                    <div>{logListStatus.message}</div>
+                  </div>
+                </div>
+              )}
 
               <div className="panel-body panel-body-flush">
                 {!user ? (
@@ -1274,37 +1481,200 @@ function App() {
                         ipoMap.get(String(log.ipo_id ?? '').trim())?.stock_name ||
                         log.ipo_id ||
                         '종목 미상'
+                      const isEditing = Boolean(log.log_id) && editingLogId === log.log_id
+                      const isDeleting = Boolean(log.log_id) && deletingLogId === log.log_id
+                      const hasCurrentIpoInList = ipoMap.has(editForm.ipo_id)
+
                       return (
                         <article
                           key={`${log.log_id || 'log'}-${index}`}
-                          className="record-card"
+                          className={`record-card ${isEditing ? 'is-editing' : ''}`}
                         >
-                          <div className="record-card-top">
-                            <div>
-                              <h3 className="record-title">{stockTitle}</h3>
-                              <span className="record-meta">
-                                {formatDateTimeKst(log.created_at)}
-                              </span>
-                            </div>
-                            <span
-                              className={`rate-badge ${
-                                rateNum > 0
-                                  ? 'is-profit'
-                                  : rateNum < 0
-                                    ? 'is-loss'
-                                    : ''
-                              }`}
-                            >
-                              {formatProfitRate(log.profit_rate)}
-                            </span>
-                          </div>
+                          {isEditing ? (
+                            <form className="inline-edit-form" onSubmit={handleUpdateLog}>
+                              <div className="inline-edit-header">
+                                <span className="inline-edit-badge">기록 수정 중</span>
+                                <span className="record-meta">
+                                  {formatDateTimeKst(log.created_at)}
+                                </span>
+                              </div>
 
-                          <div className="record-metrics">
-                            <span>배정 수량: {qty ? `${Number(qty).toLocaleString('ko-KR')}주` : '-'}</span>
-                            <span>매도가: {formatOfferPrice(log.sell_price)}</span>
-                          </div>
+                              <div className="form-grid">
+                                <div className="form-field form-field-full">
+                                  <label className="form-label" htmlFor={`edit-ipo-${log.log_id}`}>
+                                    공모주 종목
+                                  </label>
+                                  <select
+                                    id={`edit-ipo-${log.log_id}`}
+                                    className="form-control"
+                                    value={editForm.ipo_id}
+                                    onChange={(e) => {
+                                      setEditProfitManual(false)
+                                      setEditForm((prev) => ({ ...prev, ipo_id: e.target.value }))
+                                    }}
+                                  >
+                                    {!hasCurrentIpoInList && editForm.ipo_id && (
+                                      <option value={editForm.ipo_id}>
+                                        {editForm.stock_name || editForm.ipo_id}
+                                      </option>
+                                    )}
+                                    {ipos.map((ipo, idx) => {
+                                      const key = getIpoKey(ipo, idx)
+                                      return (
+                                        <option key={`${key}-${idx}`} value={key}>
+                                          {ipo.stock_name || key} (공모가{' '}
+                                          {formatOfferPrice(ipo.offer_price)})
+                                        </option>
+                                      )
+                                    })}
+                                  </select>
+                                </div>
 
-                          {log.memo && <p className="record-memo">{log.memo}</p>}
+                                <div className="form-field">
+                                  <label className="form-label" htmlFor={`edit-qty-${log.log_id}`}>
+                                    배정 수량 (주)
+                                  </label>
+                                  <input
+                                    id={`edit-qty-${log.log_id}`}
+                                    type="number"
+                                    min="1"
+                                    step="1"
+                                    className="form-control"
+                                    value={editForm.buy_qty}
+                                    onChange={(e) =>
+                                      setEditForm((prev) => ({ ...prev, buy_qty: e.target.value }))
+                                    }
+                                    required
+                                  />
+                                </div>
+
+                                <div className="form-field">
+                                  <label className="form-label" htmlFor={`edit-sell-${log.log_id}`}>
+                                    매도가 (원)
+                                  </label>
+                                  <input
+                                    id={`edit-sell-${log.log_id}`}
+                                    type="number"
+                                    min="0"
+                                    step="10"
+                                    className="form-control"
+                                    value={editForm.sell_price}
+                                    onChange={(e) => {
+                                      setEditProfitManual(false)
+                                      setEditForm((prev) => ({
+                                        ...prev,
+                                        sell_price: e.target.value,
+                                      }))
+                                    }}
+                                    required
+                                  />
+                                </div>
+
+                                <div className="form-field">
+                                  <label className="form-label" htmlFor={`edit-rate-${log.log_id}`}>
+                                    수익률 (%)
+                                  </label>
+                                  <input
+                                    id={`edit-rate-${log.log_id}`}
+                                    type="number"
+                                    step="0.01"
+                                    className="form-control"
+                                    value={editForm.profit_rate}
+                                    onChange={(e) => {
+                                      setEditProfitManual(true)
+                                      setEditForm((prev) => ({
+                                        ...prev,
+                                        profit_rate: e.target.value,
+                                      }))
+                                    }}
+                                  />
+                                </div>
+
+                                <div className="form-field form-field-full">
+                                  <label className="form-label" htmlFor={`edit-memo-${log.log_id}`}>
+                                    복기 메모
+                                  </label>
+                                  <textarea
+                                    id={`edit-memo-${log.log_id}`}
+                                    rows={3}
+                                    className="form-control form-textarea"
+                                    value={editForm.memo}
+                                    onChange={(e) =>
+                                      setEditForm((prev) => ({ ...prev, memo: e.target.value }))
+                                    }
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="inline-edit-actions">
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  onClick={handleCancelEditLog}
+                                  disabled={editSubmitLoading}
+                                >
+                                  취소
+                                </button>
+                                <button
+                                  type="submit"
+                                  className="btn btn-sm btn-primary"
+                                  disabled={editSubmitLoading}
+                                >
+                                  {editSubmitLoading ? '저장 중...' : '수정 저장'}
+                                </button>
+                              </div>
+                            </form>
+                          ) : (
+                            <>
+                              <div className="record-card-top">
+                                <div>
+                                  <h3 className="record-title">{stockTitle}</h3>
+                                  <span className="record-meta">
+                                    {formatDateTimeKst(log.created_at)}
+                                  </span>
+                                </div>
+
+                                <div className="record-card-actions">
+                                  <span
+                                    className={`rate-badge ${
+                                      rateNum > 0
+                                        ? 'is-profit'
+                                        : rateNum < 0
+                                          ? 'is-loss'
+                                          : ''
+                                    }`}
+                                  >
+                                    {formatProfitRate(log.profit_rate)}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm"
+                                    onClick={() => handleStartEditLog(log)}
+                                    disabled={!log.log_id || editSubmitLoading || Boolean(deletingLogId)}
+                                  >
+                                    수정
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-danger-outline"
+                                    onClick={() => handleDeleteLog(log)}
+                                    disabled={!log.log_id || editSubmitLoading || Boolean(deletingLogId)}
+                                  >
+                                    {isDeleting ? '삭제 중...' : '삭제'}
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="record-metrics">
+                                <span>
+                                  배정 수량: {qty ? `${Number(qty).toLocaleString('ko-KR')}주` : '-'}
+                                </span>
+                                <span>매도가: {formatOfferPrice(log.sell_price)}</span>
+                              </div>
+
+                              {log.memo && <p className="record-memo">{log.memo}</p>}
+                            </>
+                          )}
                         </article>
                       )
                     })}
@@ -1334,7 +1704,7 @@ function App() {
                   <button
                     type="button"
                     className="btn"
-                    onClick={fetchVotes}
+                    onClick={() => fetchVotes()}
                     disabled={votesLoading}
                   >
                     {votesLoading ? '불러오는 중...' : '새로고침'}
@@ -1394,7 +1764,13 @@ function App() {
                           {stat.count}표 ({stat.percent}%)
                         </span>
                       </div>
-                      <div className="vote-bar-track" role="progressbar" aria-valuenow={stat.percent} aria-valuemin={0} aria-valuemax={100}>
+                      <div
+                        className="vote-bar-track"
+                        role="progressbar"
+                        aria-valuenow={stat.percent}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                      >
                         <div className="vote-bar-fill" style={{ width: `${stat.percent}%` }} />
                       </div>
                     </div>
@@ -1420,7 +1796,11 @@ function App() {
 
               <div className="panel-body">
                 {!user && (
-                  <div className="status-banner warning" role="status" style={{ marginBottom: '16px' }}>
+                  <div
+                    className="status-banner warning"
+                    role="status"
+                    style={{ marginBottom: '16px' }}
+                  >
                     <span className="status-icon" aria-hidden="true">
                       !
                     </span>
@@ -1502,7 +1882,7 @@ function App() {
                     <span className="count-badge">{filteredVotes.length}건</span>
                   </h2>
                   <p className="panel-caption">
-                    공감 버튼을 눌러 다른 이용자의 의견에 반응할 수 있습니다.
+                    로그인한 계정당 1회 공감할 수 있으며, 다시 누르면 공감이 취소됩니다.
                   </p>
                 </div>
               </div>
@@ -1535,6 +1915,7 @@ function App() {
                       const voteId = vote.vote_id ?? vote.comment_id
                       const strategyLabel = vote.strategy ?? vote.vote_type ?? '전략 미지정'
                       const likeCount = Number(vote.likes) || 0
+                      const isLiked = Boolean(vote.liked_by_me)
                       return (
                         <article key={`${voteId || 'vote'}-${index}`} className="record-card">
                           <div className="record-card-top">
@@ -1547,11 +1928,23 @@ function App() {
                             </div>
                             <button
                               type="button"
-                              className="btn btn-sm"
+                              className={`btn btn-sm ${isLiked ? 'btn-primary-outline' : ''}`}
+                              aria-pressed={isLiked}
+                              title={
+                                !user
+                                  ? '로그인 후 공감할 수 있습니다.'
+                                  : isLiked
+                                    ? '다시 클릭하면 공감이 취소됩니다.'
+                                    : '이 한줄 평에 공감합니다.'
+                              }
                               onClick={() => handleLikeVote(voteId)}
                               disabled={!voteId || likingVoteId === voteId}
                             >
-                              {likingVoteId === voteId ? '처리 중...' : `공감 ${likeCount}`}
+                              {likingVoteId === voteId
+                                ? '처리 중...'
+                                : isLiked
+                                  ? `공감됨 ${likeCount}`
+                                  : `공감 ${likeCount}`}
                             </button>
                           </div>
                           <p className="record-memo">
