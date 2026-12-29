@@ -14,6 +14,8 @@ const VOTE_STRATEGIES = [
   { value: '장기 보유', label: '장기 보유', desc: '상장일 이후 중장기 기업 가치 상승 기대' },
 ]
 
+const DAILY_PERSONAL_AI_LIMIT = 2
+
 function buildActionUrl(baseUrl, params = {}) {
   const url = new URL(baseUrl)
   Object.entries(params).forEach(([key, value]) => {
@@ -231,6 +233,21 @@ function App() {
     comment: '',
   })
 
+  // Gemini AI 분석 및 투자 심리 요약 상태
+  const [personalReports, setPersonalReports] = useState([])
+  const [stockReports, setStockReports] = useState([])
+  const [aiQuota, setAiQuota] = useState({
+    used_today: 0,
+    daily_limit: DAILY_PERSONAL_AI_LIMIT,
+    remaining_today: DAILY_PERSONAL_AI_LIMIT,
+    date_kst: '',
+  })
+  const [aiReportsLoading, setAiReportsLoading] = useState(false)
+  const [aiAnalyzeLoading, setAiAnalyzeLoading] = useState(false)
+  const [aiAnalyzeStatus, setAiAnalyzeStatus] = useState(null)
+  const [aiSummaryLoading, setAiSummaryLoading] = useState(false)
+  const [aiSummaryStatus, setAiSummaryStatus] = useState(null)
+
   const ipoMap = useMemo(() => {
     const map = new Map()
     ipos.forEach((ipo, index) => {
@@ -334,6 +351,47 @@ function App() {
     }
   }, [])
 
+  const fetchAiReports = useCallback(
+    async (emailOverride) => {
+      if (!APPS_SCRIPT_URL) {
+        return
+      }
+      setAiReportsLoading(true)
+      try {
+        const targetEmail =
+          typeof emailOverride === 'string' ? emailOverride : user?.email || ''
+        const params = targetEmail
+          ? { action: 'getAiReports', email: targetEmail }
+          : { action: 'getAiReports' }
+        const data = await getApi(params)
+        if (data?.status === 'ok') {
+          if (Array.isArray(data.personal_reports)) {
+            setPersonalReports(data.personal_reports)
+          }
+          if (Array.isArray(data.stock_reports)) {
+            setStockReports(data.stock_reports)
+          }
+          if (data.quota) {
+            setAiQuota({
+              used_today: Number(data.quota.used_today) || 0,
+              daily_limit: Number(data.quota.daily_limit) || DAILY_PERSONAL_AI_LIMIT,
+              remaining_today:
+                data.quota.remaining_today !== undefined
+                  ? Number(data.quota.remaining_today)
+                  : DAILY_PERSONAL_AI_LIMIT,
+              date_kst: data.quota.date_kst || '',
+            })
+          }
+        }
+      } catch {
+        // 초기 AI 리포트 조회 실패는 기존 핵심 화면을 차단하지 않음
+      } finally {
+        setAiReportsLoading(false)
+      }
+    },
+    [user?.email],
+  )
+
   useEffect(() => {
     if (!APPS_SCRIPT_URL) {
       setIposLoading(false)
@@ -396,6 +454,15 @@ function App() {
         }
       })
 
+    getApi({ action: 'getAiReports' }, controller.signal)
+      .then((data) => {
+        if (controller.signal.aborted) return
+        if (data?.status === 'ok' && Array.isArray(data.stock_reports)) {
+          setStockReports(data.stock_reports)
+        }
+      })
+      .catch(() => {})
+
     return () => controller.abort()
   }, [])
 
@@ -407,17 +474,27 @@ function App() {
     setSelectedVoteIpoId((prev) => (prev ? prev : firstKey))
   }, [ipos])
 
-  // 로그인 상태 변경 시 개인 매매 복기 및 본인 공감 상태 조회
+  // 로그인 상태 변경 시 개인 매매 복기, 공감 상태 및 AI 리포트·할당량 조회
   useEffect(() => {
     if (user?.email) {
       fetchLogs(user.email)
       fetchVotes(user.email)
+      fetchAiReports(user.email)
     } else {
       setLogs([])
       setLogsError('')
+      setPersonalReports([])
+      setAiQuota({
+        used_today: 0,
+        daily_limit: DAILY_PERSONAL_AI_LIMIT,
+        remaining_today: DAILY_PERSONAL_AI_LIMIT,
+        date_kst: '',
+      })
+      setAiAnalyzeStatus(null)
+      setAiSummaryStatus(null)
       setVotes((prev) => prev.map((item) => ({ ...item, liked_by_me: false })))
     }
-  }, [user?.email, fetchLogs, fetchVotes])
+  }, [user?.email, fetchLogs, fetchVotes, fetchAiReports])
 
   // 추가 폼: 선택 종목 공모가 대비 수익률 자동 계산
   const selectedLogIpo = ipoMap.get(logForm.ipo_id) || null
@@ -520,6 +597,9 @@ function App() {
     setLogListStatus(null)
     setEditingLogId(null)
     setVoteStatus(null)
+    setAiAnalyzeStatus(null)
+    setAiSummaryStatus(null)
+    setPersonalReports([])
     setAuthStatus({
       type: 'info',
       message: '로그아웃되었습니다.',
@@ -855,6 +935,145 @@ function App() {
     }
   }
 
+  // [Step 5-1] 개인 매매 패턴 AI 분석 실행 (1일 2회 제한)
+  const handleAnalyzeLogs = async () => {
+    if (aiAnalyzeLoading) return
+    if (!user?.email) {
+      setAiAnalyzeStatus({
+        type: 'error',
+        message: '개인 매매 패턴 AI 분석을 실행하려면 먼저 Google 로그인을 완료해 주세요.',
+      })
+      return
+    }
+    if (logs.length === 0) {
+      setAiAnalyzeStatus({
+        type: 'error',
+        message: '분석할 매매 복기 기록이 없습니다. 매매 복기 탭에서 1건 이상 등록해 주세요.',
+      })
+      return
+    }
+    if (aiQuota.remaining_today <= 0) {
+      setAiAnalyzeStatus({
+        type: 'error',
+        message: `오늘의 개인 AI 분석 한도(1일 ${aiQuota.daily_limit}회)를 모두 사용했습니다. 내일(KST 00:00 이후) 다시 이용할 수 있습니다.`,
+      })
+      return
+    }
+
+    setAiAnalyzeLoading(true)
+    setAiAnalyzeStatus({
+      type: 'info',
+      message: 'Gemini AI가 누적 매매 기록과 복기 메모를 분석하고 있습니다...',
+    })
+
+    try {
+      const data = await postApi({
+        action: 'analyzeLogs',
+        user_email: user.email,
+      })
+
+      if (data?.quota) {
+        setAiQuota({
+          used_today: Number(data.quota.used_today) || 0,
+          daily_limit: Number(data.quota.daily_limit) || DAILY_PERSONAL_AI_LIMIT,
+          remaining_today:
+            data.quota.remaining_today !== undefined
+              ? Number(data.quota.remaining_today)
+              : 0,
+          date_kst: data.quota.date_kst || '',
+        })
+      }
+
+      if (data?.status === 'ok' && data?.report) {
+        setPersonalReports((prev) => [data.report, ...prev])
+        setAiAnalyzeStatus({
+          type: 'success',
+          message: `개인 매매 패턴 AI 분석이 완료되었습니다.${
+            data.model ? ` (모델: ${data.model})` : ''
+          }`,
+        })
+      } else {
+        setAiAnalyzeStatus({
+          type: 'error',
+          message: data?.message || 'AI 매매 패턴 분석에 실패했습니다.',
+        })
+      }
+    } catch (err) {
+      setAiAnalyzeStatus({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? `AI 분석 요청 실패: ${err.message}`
+            : 'AI 분석 요청 중 오류가 발생했습니다.',
+      })
+    } finally {
+      setAiAnalyzeLoading(false)
+    }
+  }
+
+  // [Step 5-2] 종목별 투자 심리 3줄 요약 실행
+  const handleSummarizeVotes = async () => {
+    if (aiSummaryLoading) return
+    if (!user?.email) {
+      setAiSummaryStatus({
+        type: 'error',
+        message: 'AI 투자 심리 요약을 생성하려면 먼저 Google 로그인을 완료해 주세요.',
+      })
+      return
+    }
+    if (!selectedVoteIpoId) {
+      setAiSummaryStatus({
+        type: 'error',
+        message: '대상 공모주 종목을 선택해 주세요.',
+      })
+      return
+    }
+    if (filteredVotes.length === 0) {
+      setAiSummaryStatus({
+        type: 'error',
+        message: '요약할 투표 및 한줄 평 데이터가 없습니다.',
+      })
+      return
+    }
+
+    setAiSummaryLoading(true)
+    setAiSummaryStatus({
+      type: 'info',
+      message: 'Gemini AI가 참여자 투표 분포와 한줄 평을 3줄로 요약하고 있습니다...',
+    })
+
+    try {
+      const data = await postApi({
+        action: 'summarizeVotes',
+        ipo_id: selectedVoteIpoId,
+        user_email: user.email,
+      })
+
+      if (data?.status === 'ok' && data?.report) {
+        setStockReports((prev) => [data.report, ...prev])
+        setAiSummaryStatus({
+          type: 'success',
+          message: '종목별 AI 투자 심리 3줄 요약이 갱신되었습니다.',
+        })
+      } else {
+        setAiSummaryStatus({
+          type: 'error',
+          message: data?.message || 'AI 투자 심리 요약 생성에 실패했습니다.',
+        })
+      }
+    } catch (err) {
+      setAiSummaryStatus({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? `AI 요약 요청 실패: ${err.message}`
+            : 'AI 요약 요청 중 오류가 발생했습니다.',
+      })
+    } finally {
+      setAiSummaryLoading(false)
+    }
+  }
+
   // 개인 매매 복기 요약 통계
   const logSummary = useMemo(() => {
     if (logs.length === 0) {
@@ -931,13 +1150,22 @@ function App() {
 
   const selectedVoteIpo = ipoMap.get(selectedVoteIpoId) || null
 
+  const latestPersonalReport = personalReports.length > 0 ? personalReports[0] : null
+  const pastPersonalReports = personalReports.slice(1)
+
+  const selectedStockAiReport = useMemo(() => {
+    const target = String(selectedVoteIpoId || '').trim()
+    if (!target) return null
+    return stockReports.find((r) => String(r.target_id || '').trim() === target) || null
+  }, [stockReports, selectedVoteIpoId])
+
   return (
     <div className="app-shell">
       <header className="page-header">
         <div className="page-title-group">
           <h1 className="page-title">IPO-Log AI</h1>
           <p className="page-subtitle">
-            공모주 매매 복기 노트 및 종목별 매도 타이밍 투표
+            공모주 매매 복기, 종목별 투표 및 Gemini AI 패턴 분석 노트
           </p>
         </div>
 
@@ -1085,6 +1313,16 @@ function App() {
           >
             투표 · 한줄 평
             <span className="tab-count">{votes.length}</span>
+          </button>
+          <button
+            type="button"
+            className={`tab-btn ${activeTab === 'ai' ? 'is-active' : ''}`}
+            onClick={() => setActiveTab('ai')}
+          >
+            AI 패턴 분석
+            <span className="tab-count">
+              {user ? `${aiQuota.remaining_today}/${aiQuota.daily_limit}` : 'AI'}
+            </span>
           </button>
         </nav>
 
@@ -1724,6 +1962,7 @@ function App() {
                     onChange={(e) => {
                       setSelectedVoteIpoId(e.target.value)
                       setVoteStatus(null)
+                      setAiSummaryStatus(null)
                     }}
                     disabled={ipos.length === 0}
                   >
@@ -1776,6 +2015,82 @@ function App() {
                     </div>
                   ))}
                 </div>
+              </div>
+            </section>
+
+            {/* AI 투자 심리 3줄 요약 */}
+            <section className="panel" aria-labelledby="ai-sentiment-title">
+              <div className="panel-header">
+                <div className="panel-heading">
+                  <h2 id="ai-sentiment-title" className="panel-title">
+                    Gemini AI 투자 심리 3줄 요약
+                  </h2>
+                  <p className="panel-caption">
+                    {selectedVoteIpo
+                      ? `${selectedVoteIpo.stock_name}에 모인 투표 분포와 참여자 한줄 평을 종합 요약합니다.`
+                      : '대상 공모주를 선택하면 AI 투자 심리 요약을 확인할 수 있습니다.'}
+                  </p>
+                </div>
+
+                <div className="panel-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={handleSummarizeVotes}
+                    disabled={
+                      !user ||
+                      aiSummaryLoading ||
+                      !selectedVoteIpoId ||
+                      filteredVotes.length === 0
+                    }
+                  >
+                    {aiSummaryLoading
+                      ? '요약 생성 중...'
+                      : selectedStockAiReport
+                        ? 'AI 요약 갱신'
+                        : 'AI 3줄 요약 생성'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="panel-body">
+                {aiSummaryStatus && (
+                  <div
+                    className={`status-banner ${aiSummaryStatus.type}`}
+                    role="status"
+                    style={{ marginBottom: '14px' }}
+                  >
+                    <span className="status-icon" aria-hidden="true">
+                      {aiSummaryStatus.type === 'success'
+                        ? '✓'
+                        : aiSummaryStatus.type === 'error'
+                          ? '!'
+                          : 'i'}
+                    </span>
+                    <div>{aiSummaryStatus.message}</div>
+                  </div>
+                )}
+
+                {selectedStockAiReport ? (
+                  <div className="ai-report-box">
+                    <div className="ai-report-meta">
+                      <span className="ai-badge">종목 심리 요약</span>
+                      <span className="record-meta">
+                        생성 시각: {formatDateTimeKst(selectedStockAiReport.created_at)}
+                      </span>
+                    </div>
+                    <div className="ai-report-text">{selectedStockAiReport.summary_text}</div>
+                  </div>
+                ) : (
+                  <p className="ai-empty-note">
+                    아직 생성된 AI 투자 심리 요약이 없습니다.
+                    {filteredVotes.length === 0
+                      ? ' 먼저 투표와 한줄 평을 1건 이상 등록해 주세요.'
+                      : !user
+                        ? ' Google 로그인 후 요약 생성 버튼을 누르면 분석 결과가 저장됩니다.'
+                        : ' 우측 상단의 [AI 3줄 요약 생성] 버튼을 눌러 분석을 실행하세요.'}
+                  </p>
+                )}
               </div>
             </section>
 
@@ -1957,6 +2272,181 @@ function App() {
                 )}
               </div>
             </section>
+          </div>
+        )}
+        {/* 탭 4: Gemini AI 개인 매매 패턴 분석 */}
+        {activeTab === 'ai' && (
+          <div className="section-stack">
+            {!user && (
+              <div className="status-banner warning" role="status">
+                <span className="status-icon" aria-hidden="true">
+                  !
+                </span>
+                <div>
+                  개인 매매 패턴 AI 분석은 로그인한 계정의 매매 복기 기록을 기반으로 실행되며,
+                  계정당 1일 {DAILY_PERSONAL_AI_LIMIT}회까지 이용할 수 있습니다. 상단에서 먼저
+                  로그인해 주세요.
+                </div>
+              </div>
+            )}
+
+            {/* 할당량 및 분석 대상 요약 */}
+            <div className="summary-grid">
+              <div className="summary-card">
+                <span className="summary-label">분석 대상 매매 복기</span>
+                <strong className="summary-value">{logs.length}건</strong>
+              </div>
+              <div className="summary-card">
+                <span className="summary-label">오늘 남은 분석 횟수 (KST)</span>
+                <strong
+                  className={`summary-value ${
+                    user && aiQuota.remaining_today === 0 ? 'text-loss' : ''
+                  }`}
+                >
+                  {user ? `${aiQuota.remaining_today} / ${aiQuota.daily_limit}회` : '-'}
+                </strong>
+              </div>
+              <div className="summary-card">
+                <span className="summary-label">누적 AI 리포트</span>
+                <strong className="summary-value">{personalReports.length}건</strong>
+              </div>
+            </div>
+
+            {/* 최신 AI 분석 실행 및 결과 패널 */}
+            <section className="panel" aria-labelledby="ai-personal-title">
+              <div className="panel-header">
+                <div className="panel-heading">
+                  <h2 id="ai-personal-title" className="panel-title">
+                    개인 매매 패턴 AI 분석
+                  </h2>
+                  <p className="panel-caption">
+                    누적 매매 기록과 복기 메모를 Gemini AI가 진단합니다. (1일{' '}
+                    {aiQuota.daily_limit}회 제한 · 매일 00:00 KST 초기화)
+                  </p>
+                </div>
+
+                <div className="panel-actions">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => user?.email && fetchAiReports(user.email)}
+                    disabled={!user || aiReportsLoading || aiAnalyzeLoading}
+                  >
+                    {aiReportsLoading ? '조회 중...' : '새로고침'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={handleAnalyzeLogs}
+                    disabled={
+                      !user ||
+                      aiAnalyzeLoading ||
+                      logs.length === 0 ||
+                      aiQuota.remaining_today <= 0
+                    }
+                  >
+                    {aiAnalyzeLoading
+                      ? 'AI 분석 중...'
+                      : aiQuota.remaining_today <= 0
+                        ? '오늘 한도 소진 (0/2)'
+                        : '내 매매 패턴 AI 분석 실행'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="panel-body">
+                {aiAnalyzeStatus && (
+                  <div
+                    className={`status-banner ${aiAnalyzeStatus.type}`}
+                    role="status"
+                    style={{ marginBottom: '16px' }}
+                  >
+                    <span className="status-icon" aria-hidden="true">
+                      {aiAnalyzeStatus.type === 'success'
+                        ? '✓'
+                        : aiAnalyzeStatus.type === 'error'
+                          ? '!'
+                          : 'i'}
+                    </span>
+                    <div>{aiAnalyzeStatus.message}</div>
+                  </div>
+                )}
+
+                {!user ? (
+                  <div className="empty-state">
+                    <p className="empty-state-title">로그인이 필요합니다.</p>
+                    <p className="empty-state-desc">
+                      Google 로그인 후 본인의 매매 복기 기록을 기반으로 AI 패턴 분석을 실행할 수
+                      있습니다.
+                    </p>
+                  </div>
+                ) : aiReportsLoading && !latestPersonalReport ? (
+                  <div className="skeleton-list">
+                    <div className="skeleton-row" />
+                    <div className="skeleton-row" />
+                    <div className="skeleton-row" />
+                  </div>
+                ) : latestPersonalReport ? (
+                  <div className="ai-report-box">
+                    <div className="ai-report-meta">
+                      <span className="ai-badge">최신 분석 리포트</span>
+                      <span className="record-meta">
+                        생성 시각: {formatDateTimeKst(latestPersonalReport.created_at)}
+                      </span>
+                    </div>
+                    <div className="ai-report-text">{latestPersonalReport.summary_text}</div>
+                  </div>
+                ) : (
+                  <div className="empty-state">
+                    <p className="empty-state-title">아직 생성된 AI 분석 리포트가 없습니다.</p>
+                    <p className="empty-state-desc">
+                      {logs.length === 0
+                        ? '먼저 [매매 복기] 탭에서 매매 기록을 1건 이상 등록해 주세요.'
+                        : '우측 상단의 [내 매매 패턴 AI 분석 실행] 버튼을 눌러 첫 분석을 시작하세요.'}
+                    </p>
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* 이전 분석 이력 */}
+            {user && pastPersonalReports.length > 0 && (
+              <section className="panel" aria-labelledby="ai-history-title">
+                <div className="panel-header">
+                  <div className="panel-heading">
+                    <h2 id="ai-history-title" className="panel-title">
+                      이전 AI 분석 이력
+                      <span className="count-badge">{pastPersonalReports.length}건</span>
+                    </h2>
+                    <p className="panel-caption">
+                      저장된 이전 분석 리포트는 일일 횟수를 차감하지 않고 언제든 다시 열람할 수
+                      있습니다.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="panel-body panel-body-flush">
+                  <div className="card-list">
+                    {pastPersonalReports.map((report, index) => (
+                      <article
+                        key={`${report.report_id || 'rpt'}-${index}`}
+                        className="record-card"
+                      >
+                        <div className="ai-report-meta">
+                          <span className="strategy-pill">저장된 리포트</span>
+                          <span className="record-meta">
+                            {formatDateTimeKst(report.created_at)}
+                          </span>
+                        </div>
+                        <div className="ai-report-text ai-report-text-compact">
+                          {report.summary_text}
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                </div>
+              </section>
+            )}
           </div>
         )}
       </main>
