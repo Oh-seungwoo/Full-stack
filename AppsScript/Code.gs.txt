@@ -1,6 +1,6 @@
 // ============================================================
 // IPO-Log AI Backend (Google Apps Script)
-// Step 5 + OPENDART 자동 수집:
+// Step 5 + OPENDART 자동 수집 (Vercel 서울 리전 중계 지원 + 키 마스킹):
 // CRUD + Vote_Likes 동기화 + Gemini AI 분석/요약 + OPENDART 공시 업서트
 // ============================================================
 
@@ -857,32 +857,78 @@ function formatNextIpoId(seqNum) {
   return 'IPO_' + padded;
 }
 
-// OPENDART GET JSON 호출 공통 래퍼
-function fetchOpenDartJson(endpoint, params) {
+// 민감 키(crtfc_key 등) 마스킹 헬퍼 (Sync_Log 및 실행 로그 보호)
+function maskSensitiveText(text) {
+  return String(text || '')
+    .replace(/crtfc_key=[^&\s]+/gi, 'crtfc_key=***')
+    .replace(/x-proxy-secret\s*[:=]\s*[^\s,;]+/gi, 'x-proxy-secret=***');
+}
+
+// OPENDART GET JSON 호출 공통 래퍼 (Vercel 서울 리전 중계 지원)
+function fetchOpenDartJson(endpointPath, params) {
+  const props = PropertiesService.getScriptProperties();
+  const proxyUrl = String(props.getProperty('DART_PROXY_URL') || '').trim();
+  const proxySecret = String(props.getProperty('DART_PROXY_SECRET') || '').trim();
+  const bypassSecret = String(props.getProperty('VERCEL_BYPASS_SECRET') || '').trim();
+
   const queryParts = [];
-  Object.keys(params).forEach(key => {
-    const val = params[key];
-    if (val !== undefined && val !== null && val !== '') {
-      queryParts.push(encodeURIComponent(key) + '=' + encodeURIComponent(String(val)));
-    }
-  });
-  const url = endpoint + '?' + queryParts.join('&');
-  const response = UrlFetchApp.fetch(url, {
+  const fetchOptions = {
     method: 'get',
     muteHttpExceptions: true
-  });
+  };
+
+  let url = '';
+  if (proxyUrl) {
+    queryParts.push('endpoint=' + encodeURIComponent(endpointPath));
+    Object.keys(params).forEach(key => {
+      if (key === 'crtfc_key') return; // Vercel 서버 환경변수(OPENDART_API_KEY) 사용
+      const val = params[key];
+      if (val !== undefined && val !== null && val !== '') {
+        queryParts.push(encodeURIComponent(key) + '=' + encodeURIComponent(String(val)));
+      }
+    });
+    const separator = proxyUrl.indexOf('?') === -1 ? '?' : '&';
+    url = proxyUrl + separator + queryParts.join('&');
+    const headers = { 'x-proxy-secret': proxySecret };
+    if (bypassSecret) {
+      headers['x-vercel-protection-bypass'] = bypassSecret;
+    }
+    fetchOptions.headers = headers;
+  } else {
+    Object.keys(params).forEach(key => {
+      const val = params[key];
+      if (val !== undefined && val !== null && val !== '') {
+        queryParts.push(encodeURIComponent(key) + '=' + encodeURIComponent(String(val)));
+      }
+    });
+    url = 'https://opendart.fss.or.kr/api/' + endpointPath + '?' + queryParts.join('&');
+  }
+
+  let response;
+  try {
+    response = UrlFetchApp.fetch(url, fetchOptions);
+  } catch (err) {
+    throw new Error(maskSensitiveText(err && err.message ? err.message : String(err)));
+  }
 
   const code = response.getResponseCode();
   const body = response.getContentText();
   if (code < 200 || code >= 300) {
-    throw new Error('OPENDART HTTP 오류 (' + code + ')');
+    const snippet = maskSensitiveText(body).replace(/\s+/g, ' ').slice(0, 140);
+    const label = proxyUrl ? 'OPENDART 중계' : 'OPENDART';
+    throw new Error(label + ' HTTP 오류 (' + code + '): ' + snippet);
   }
 
   let parsed = null;
   try {
     parsed = JSON.parse(body);
   } catch (err) {
-    throw new Error('OPENDART JSON 파싱 실패');
+    const looksLikeHtml = /^\s*</.test(body);
+    throw new Error(
+      looksLikeHtml
+        ? 'OPENDART JSON 파싱 실패 (HTML 응답 반환 - Vercel Deployment Protection 설정을 확인하세요)'
+        : 'OPENDART JSON 파싱 실패'
+    );
   }
   return parsed;
 }
@@ -891,7 +937,7 @@ function fetchOpenDartJson(endpoint, params) {
 function fetchDartEquityFilings(apiKey, bgnDe, endDe) {
   const allItems = [];
   for (let pageNo = 1; pageNo <= OPENDART_MAX_PAGES; pageNo++) {
-    const res = fetchOpenDartJson('https://opendart.fss.or.kr/api/list.json', {
+    const res = fetchOpenDartJson('list.json', {
       crtfc_key: apiKey,
       bgn_de: bgnDe,
       end_de: endDe,
@@ -927,7 +973,7 @@ function fetchDartEquityFilings(apiKey, bgnDe, endDe) {
 function fetchDartEquityDetail(apiKey, corpCode, bgnDe, endDe, targetRceptNo) {
   const emptyDetail = { sub_date: '', pay_date: '', offer_price: '' };
   try {
-    const res = fetchOpenDartJson('https://opendart.fss.or.kr/api/estkRs.json', {
+    const res = fetchOpenDartJson('estkRs.json', {
       crtfc_key: apiKey,
       corp_code: corpCode,
       bgn_de: bgnDe,
@@ -987,14 +1033,24 @@ function syncIposFromDart() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const runAtKst = getNowKstString();
   const syncLogSheet = getOrCreateSyncLogSheet(ss);
+  const props = PropertiesService.getScriptProperties();
+  const proxyUrl = String(props.getProperty('DART_PROXY_URL') || '').trim();
+  const proxySecret = String(props.getProperty('DART_PROXY_SECRET') || '').trim();
+  const apiKey = String(props.getProperty('OPENDART_API_KEY') || '').trim();
+  const syncSource = proxyUrl ? 'OPENDART(Vercel)' : 'OPENDART';
 
   try {
     lock.waitLock(15000);
 
-    const apiKey = String(PropertiesService.getScriptProperties().getProperty('OPENDART_API_KEY') || '').trim();
-    if (!apiKey) {
-      const msg = '스크립트 속성에 OPENDART_API_KEY가 등록되어 있지 않습니다.';
-      syncLogSheet.appendRow([runAtKst, 'OPENDART', 'ERROR', 0, 0, 0, 0, 0, msg]);
+    if (proxyUrl) {
+      if (!proxySecret) {
+        const msg = 'DART_PROXY_URL 사용 시 스크립트 속성에 DART_PROXY_SECRET도 함께 등록해야 합니다.';
+        syncLogSheet.appendRow([runAtKst, syncSource, 'ERROR', 0, 0, 0, 0, 0, msg]);
+        throw new Error(msg);
+      }
+    } else if (!apiKey) {
+      const msg = '스크립트 속성에 OPENDART_API_KEY 또는 DART_PROXY_URL이 등록되어 있지 않습니다.';
+      syncLogSheet.appendRow([runAtKst, syncSource, 'ERROR', 0, 0, 0, 0, 0, msg]);
       throw new Error(msg);
     }
 
@@ -1175,7 +1231,7 @@ function syncIposFromDart() {
 
     syncLogSheet.appendRow([
       runAtKst,
-      'OPENDART',
+      syncSource,
       'OK',
       filings.length,
       insertedCount,
@@ -1185,9 +1241,10 @@ function syncIposFromDart() {
       summaryMsg
     ]);
 
-    Logger.log('[syncIposFromDart] ' + summaryMsg);
+    Logger.log('[syncIposFromDart] [' + syncSource + '] ' + summaryMsg);
     return {
       status: 'ok',
+      source: syncSource,
       run_at_kst: runAtKst,
       fetched_count: filings.length,
       inserted_count: insertedCount,
@@ -1197,10 +1254,10 @@ function syncIposFromDart() {
       message: summaryMsg
     };
   } catch (err) {
-    const errMsg = err && err.message ? err.message : String(err);
-    syncLogSheet.appendRow([runAtKst, 'OPENDART', 'ERROR', 0, 0, 0, 0, 0, errMsg]);
+    const errMsg = maskSensitiveText(err && err.message ? err.message : String(err));
+    syncLogSheet.appendRow([runAtKst, syncSource, 'ERROR', 0, 0, 0, 0, 0, errMsg]);
     Logger.log('[syncIposFromDart ERROR] ' + errMsg);
-    throw err;
+    throw new Error(errMsg);
   } finally {
     lock.releaseLock();
   }
