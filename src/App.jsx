@@ -15,6 +15,8 @@ const VOTE_STRATEGIES = [
 ]
 
 const DAILY_PERSONAL_AI_LIMIT = 2
+const POST_LISTING_RETENTION_DAYS = 7
+const MS_PER_DAY = 86_400_000
 
 function buildActionUrl(baseUrl, params = {}) {
   const url = new URL(baseUrl)
@@ -83,6 +85,141 @@ function formatListingDate(value) {
   const month = parts.find((part) => part.type === 'month')?.value
   const day = parts.find((part) => part.type === 'day')?.value
   return year && month && day ? `${year}-${month}-${day}` : text
+}
+
+function getTodayKst() {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Seoul',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date())
+  const year = parts.find((part) => part.type === 'year')?.value
+  const month = parts.find((part) => part.type === 'month')?.value
+  const day = parts.find((part) => part.type === 'day')?.value
+  return year && month && day ? `${year}-${month}-${day}` : ''
+}
+
+
+function getDartCalendarLinks(todayYmd) {
+  const match = /^(\d{4})-(\d{2})-\d{2}$/.exec(todayYmd || '')
+  const now = new Date()
+  const year = match ? Number(match[1]) : now.getFullYear()
+  const month = match ? Number(match[2]) : now.getMonth() + 1
+  const nextYear = month === 12 ? year + 1 : year
+  const nextMonth = month === 12 ? 1 : month + 1
+  return {
+    currentLabel: `DART 청약달력 (${month}월)`,
+    currentUrl: `https://dart.fss.or.kr/dsac008/main.do?year=${year}&month=${month}`,
+    nextLabel: `다음 달 청약달력 (${nextMonth}월)`,
+    nextUrl: `https://dart.fss.or.kr/dsac008/main.do?year=${nextYear}&month=${nextMonth}`,
+    kindUrl: 'https://kind.krx.co.kr',
+  }
+}
+
+function getDartViewerUrl(rceptNo) {
+  const cleaned = String(rceptNo || '').trim()
+  if (!/^\d{14}$/.test(cleaned)) {
+    return ''
+  }
+  return `https://dart.fss.or.kr/dsaf001/main.do?rcpNo=${encodeURIComponent(cleaned)}`
+}
+
+function parseYmdToUtcMs(ymd) {
+  if (!ymd || !/^\d{4}-\d{2}-\d{2}$/.test(ymd)) {
+    return null
+  }
+  const [year, month, day] = ymd.split('-').map(Number)
+  const utcMs = Date.UTC(year, month - 1, day)
+  const check = new Date(utcMs)
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null
+  }
+  return utcMs
+}
+
+function classifyIpoByDate(listingDateValue, todayYmd, syncStatusValue) {
+  const normalizedSync = String(syncStatusValue || '').trim().toUpperCase()
+  const formatted = formatListingDate(listingDateValue)
+  const dateStr = formatted === '-' ? '' : formatted
+
+  if (normalizedSync === 'WITHDRAWN') {
+    return {
+      dateStr,
+      diffDays: null,
+      status: 'withdrawn',
+      statusLabel: '공모철회',
+      dDayLabel: '',
+      sortGroup: 5,
+      isHiddenByDefault: true,
+    }
+  }
+  const listingUtcMs = parseYmdToUtcMs(dateStr)
+  const todayUtcMs = parseYmdToUtcMs(todayYmd)
+
+  if (listingUtcMs === null || todayUtcMs === null) {
+    return {
+      dateStr,
+      diffDays: null,
+      status: 'tbd',
+      statusLabel: '일정미정',
+      dDayLabel: '',
+      sortGroup: 3,
+      isHiddenByDefault: false,
+    }
+  }
+
+  const diffDays = Math.round((listingUtcMs - todayUtcMs) / MS_PER_DAY)
+
+  if (diffDays === 0) {
+    return {
+      dateStr,
+      diffDays,
+      status: 'today',
+      statusLabel: '상장당일',
+      dDayLabel: 'D-Day',
+      sortGroup: 0,
+      isHiddenByDefault: false,
+    }
+  }
+
+  if (diffDays > 0) {
+    return {
+      dateStr,
+      diffDays,
+      status: 'upcoming',
+      statusLabel: '상장예정',
+      dDayLabel: `D-${diffDays}`,
+      sortGroup: 1,
+      isHiddenByDefault: false,
+    }
+  }
+
+  if (diffDays >= -POST_LISTING_RETENTION_DAYS) {
+    return {
+      dateStr,
+      diffDays,
+      status: 'grace',
+      statusLabel: '최근상장',
+      dDayLabel: `D+${Math.abs(diffDays)}`,
+      sortGroup: 2,
+      isHiddenByDefault: false,
+    }
+  }
+
+  return {
+    dateStr,
+    diffDays,
+    status: 'completed',
+    statusLabel: '상장완료',
+    dDayLabel: `D+${Math.abs(diffDays)}`,
+    sortGroup: 4,
+    isHiddenByDefault: true,
+  }
 }
 
 function formatDateTimeKst(value) {
@@ -185,6 +322,9 @@ function App() {
   const [ipos, setIpos] = useState([])
   const [iposLoading, setIposLoading] = useState(Boolean(APPS_SCRIPT_URL))
   const [iposError, setIposError] = useState(APPS_SCRIPT_URL ? '' : MISSING_APPS_SCRIPT_MSG)
+  const [ipoFilter, setIpoFilter] = useState('active')
+  const [todayKst, setTodayKst] = useState(() => getTodayKst())
+  const [lastDartSync, setLastDartSync] = useState(null)
 
   // 로그인 상태
   const [user, setUser] = useState(null)
@@ -256,6 +396,63 @@ function App() {
     return map
   }, [ipos])
 
+  // KST 오늘 날짜 기준 상장 상태 분류 및 정렬 (상장 후 7일까지 기본 노출, 이후 상장완료 숨김)
+  const { sortedActiveIpos, sortedCompletedIpos, sortedAllIpos } = useMemo(() => {
+    const entries = ipos.map((ipo, index) => {
+      const key = getIpoKey(ipo, index)
+      const meta = classifyIpoByDate(ipo?.listing_date, todayKst, ipo?.sync_status)
+      return { key, ipo, index, ...meta }
+    })
+
+    const active = entries
+      .filter((item) => !item.isHiddenByDefault)
+      .sort((a, b) => {
+        if (a.sortGroup !== b.sortGroup) return a.sortGroup - b.sortGroup
+        if (a.sortGroup === 1) return a.diffDays - b.diffDays // 상장예정: 가까운 날짜순
+        if (a.sortGroup === 2) return b.diffDays - a.diffDays // 최근상장(D+1~D+7): 최신순
+        return String(a.ipo?.stock_name || a.key).localeCompare(
+          String(b.ipo?.stock_name || b.key),
+          'ko',
+        )
+      })
+
+    const completed = entries
+      .filter((item) => item.isHiddenByDefault)
+      .sort((a, b) => {
+        if (a.diffDays !== b.diffDays) return b.diffDays - a.diffDays // 최근 상장완료순
+        return String(a.ipo?.stock_name || a.key).localeCompare(
+          String(b.ipo?.stock_name || b.key),
+          'ko',
+        )
+      })
+
+    return {
+      sortedActiveIpos: active,
+      sortedCompletedIpos: completed,
+      sortedAllIpos: [...active, ...completed],
+    }
+  }, [ipos, todayKst])
+
+  const displayedIpos = useMemo(() => {
+    if (ipoFilter === 'completed') return sortedCompletedIpos
+    if (ipoFilter === 'all') return sortedAllIpos
+    return sortedActiveIpos
+  }, [ipoFilter, sortedActiveIpos, sortedCompletedIpos, sortedAllIpos])
+
+  const dartCalendarLinks = useMemo(() => getDartCalendarLinks(todayKst), [todayKst])
+
+  // 자정 경과 후 탭 복귀 시 KST 날짜 자동 갱신
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        const latestToday = getTodayKst()
+        setTodayKst((prev) => (prev === latestToday ? prev : latestToday))
+      }
+    }
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange)
+  }, [])
+
   // 공모주 목록 + 전체 투표 조회
   const fetchIpos = useCallback(async () => {
     if (!APPS_SCRIPT_URL) {
@@ -263,6 +460,7 @@ function App() {
       setIposError(MISSING_APPS_SCRIPT_MSG)
       return
     }
+    setTodayKst(getTodayKst())
     setIposLoading(true)
     setIposError('')
     try {
@@ -273,6 +471,9 @@ function App() {
         setIposError(error)
       } else {
         setIpos(items)
+        if (data && typeof data === 'object' && data.last_sync !== undefined) {
+          setLastDartSync(data.last_sync)
+        }
       }
     } catch (err) {
       setIpos([])
@@ -410,6 +611,9 @@ function App() {
         } else {
           setIpos(items)
           setIposError('')
+          if (data && typeof data === 'object' && data.last_sync !== undefined) {
+            setLastDartSync(data.last_sync)
+          }
         }
       })
       .catch((err) => {
@@ -466,13 +670,13 @@ function App() {
     return () => controller.abort()
   }, [])
 
-  // 공모주 목록 로드 시 기본 선택 종목 설정
+  // 공모주 목록 로드 시 기본 선택 종목 설정 (진행·최근상장 종목 우선)
   useEffect(() => {
-    if (ipos.length === 0) return
-    const firstKey = getIpoKey(ipos[0], 0)
+    if (sortedAllIpos.length === 0) return
+    const firstKey = sortedAllIpos[0].key
     setLogForm((prev) => (prev.ipo_id ? prev : { ...prev, ipo_id: firstKey }))
     setSelectedVoteIpoId((prev) => (prev ? prev : firstKey))
-  }, [ipos])
+  }, [sortedAllIpos])
 
   // 로그인 상태 변경 시 개인 매매 복기, 공감 상태 및 AI 리포트·할당량 조회
   useEffect(() => {
@@ -1183,7 +1387,7 @@ function App() {
 
       <main className="main-stack">
         {/* 로그인 섹션 */}
-        <section className="panel" aria-labelledby="auth-section-title">
+        <section className={`panel auth-panel ${user ? 'is-authenticated' : ''}`} aria-labelledby="auth-section-title">
           <div className="panel-header">
             <div className="panel-heading">
               <h2 id="auth-section-title" className="panel-title">
@@ -1296,7 +1500,7 @@ function App() {
             onClick={() => setActiveTab('ipos')}
           >
             공모주 목록
-            <span className="tab-count">{ipos.length}</span>
+            <span className="tab-count">{sortedActiveIpos.length}</span>
           </button>
           <button
             type="button"
@@ -1311,7 +1515,8 @@ function App() {
             className={`tab-btn ${activeTab === 'votes' ? 'is-active' : ''}`}
             onClick={() => setActiveTab('votes')}
           >
-            투표 · 한줄 평
+            <span className="tab-label-full">투표 · 한줄 평</span>
+            <span className="tab-label-mobile">투표·한줄평</span>
             <span className="tab-count">{votes.length}</span>
           </button>
           <button
@@ -1319,7 +1524,8 @@ function App() {
             className={`tab-btn ${activeTab === 'ai' ? 'is-active' : ''}`}
             onClick={() => setActiveTab('ai')}
           >
-            AI 패턴 분석
+            <span className="tab-label-full">AI 패턴 분석</span>
+            <span className="tab-label-mobile">AI 분석</span>
             <span className="tab-count">
               {user ? `${aiQuota.remaining_today}/${aiQuota.daily_limit}` : 'AI'}
             </span>
@@ -1334,11 +1540,12 @@ function App() {
                 <h2 id="ipo-section-title" className="panel-title">
                   공모주 목록
                   {!iposLoading && !iposError && (
-                    <span className="count-badge">{ipos.length}건</span>
+                    <span className="count-badge">{displayedIpos.length}건</span>
                   )}
                 </h2>
                 <p className="panel-caption">
-                  종목별 복기 기록 작성 또는 매도 타이밍 투표 화면으로 바로 이동할 수 있습니다.
+                  상장일 이후 {POST_LISTING_RETENTION_DAYS}일까지 기본 표시하며, 이후 상장완료
+                  종목은 숨김 처리됩니다.
                 </p>
               </div>
 
@@ -1356,6 +1563,73 @@ function App() {
                   {iposLoading ? '불러오는 중...' : '새로고침'}
                 </button>
               </div>
+            </div>
+
+            {!iposLoading && !iposError && ipos.length > 0 && (
+              <div className="ipo-filter-bar" role="group" aria-label="공모주 목록 보기 필터">
+                <button
+                  type="button"
+                  className={`filter-pill ${ipoFilter === 'active' ? 'is-active' : ''}`}
+                  aria-pressed={ipoFilter === 'active'}
+                  onClick={() => setIpoFilter('active')}
+                >
+                  진행·최근
+                  <span className="filter-count">{sortedActiveIpos.length}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`filter-pill ${ipoFilter === 'completed' ? 'is-active' : ''}`}
+                  aria-pressed={ipoFilter === 'completed'}
+                  onClick={() => setIpoFilter('completed')}
+                >
+                  상장완료
+                  <span className="filter-count">{sortedCompletedIpos.length}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`filter-pill ${ipoFilter === 'all' ? 'is-active' : ''}`}
+                  aria-pressed={ipoFilter === 'all'}
+                  onClick={() => setIpoFilter('all')}
+                >
+                  전체
+                  <span className="filter-count">{ipos.length}</span>
+                </button>
+              </div>
+            )}
+
+            <div className="dart-links-bar" aria-label="공식 공모주 일정 참고 링크">
+              <div className="dart-links-group">
+                <a
+                  href={dartCalendarLinks.currentUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="dart-link-btn"
+                >
+                  {dartCalendarLinks.currentLabel}
+                </a>
+                <a
+                  href={dartCalendarLinks.nextUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="dart-link-btn"
+                >
+                  {dartCalendarLinks.nextLabel}
+                </a>
+                <a
+                  href={dartCalendarLinks.kindUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="dart-link-btn"
+                >
+                  KIND 신규상장
+                </a>
+              </div>
+              {lastDartSync?.run_at_kst && (
+                <span className="dart-sync-meta">
+                  OPENDART 동기화: {lastDartSync.run_at_kst}
+                  {lastDartSync.status === 'ERROR' ? ' (오류)' : ''}
+                </span>
+              )}
             </div>
 
             <div className="panel-body panel-body-flush">
@@ -1381,59 +1655,144 @@ function App() {
                     Google Sheets <code>IPO_List</code> 시트에 종목을 추가한 뒤 새로고침하세요.
                   </p>
                 </div>
-              ) : (
-                <div className="table-scroll">
-                  <table className="ipo-table" id="ipo-list-table">
-                    <thead>
-                      <tr>
-                        <th scope="col">종목명</th>
-                        <th scope="col">상장일</th>
-                        <th scope="col" className="col-numeric">
-                          공모가
-                        </th>
-                        <th scope="col" className="col-actions">
-                          바로가기
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {ipos.map((ipo, index) => {
-                        const ipoKey = getIpoKey(ipo, index)
-                        const voteCount = votesByIpoCount.get(ipoKey) || 0
-                        return (
-                          <tr key={`${ipoKey}-${index}`}>
-                            <td className="stock-name">
-                              <div>{ipo.stock_name || '-'}</div>
-                              {ipo.ipo_id && <div className="cell-sub">{ipo.ipo_id}</div>}
-                            </td>
-                            <td className="listing-date">{formatListingDate(ipo.listing_date)}</td>
-                            <td className="col-numeric offer-price">
-                              {formatOfferPrice(ipo.offer_price)}
-                            </td>
-                            <td className="col-actions">
-                              <div className="row-actions">
-                                <button
-                                  type="button"
-                                  className="btn btn-sm"
-                                  onClick={() => handleJumpToLog(ipoKey)}
-                                >
-                                  복기 작성
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn btn-sm btn-primary-outline"
-                                  onClick={() => handleJumpToVote(ipoKey)}
-                                >
-                                  투표 ({voteCount})
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        )
-                      })}
-                    </tbody>
-                  </table>
+              ) : displayedIpos.length === 0 ? (
+                <div className="empty-state">
+                  {ipoFilter === 'active' ? (
+                    <>
+                      <p className="empty-state-title">
+                        현재 진행 중이거나 상장 후 {POST_LISTING_RETENTION_DAYS}일 이내인 공모주가
+                        없습니다.
+                      </p>
+                      <p className="empty-state-desc">
+                        상장완료되어 숨김 처리된 종목 {sortedCompletedIpos.length}건을 별도로
+                        조회할 수 있습니다.
+                      </p>
+                      {sortedCompletedIpos.length > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-sm empty-state-btn"
+                          onClick={() => setIpoFilter('completed')}
+                        >
+                          상장완료 종목 보기 ({sortedCompletedIpos.length}건)
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <p className="empty-state-title">숨김 처리된 상장완료 종목이 없습니다.</p>
+                      <p className="empty-state-desc">
+                        상장 후 {POST_LISTING_RETENTION_DAYS}일이 지난 종목이 자동으로 이 목록으로
+                        이동합니다.
+                      </p>
+                    </>
+                  )}
                 </div>
+              ) : (
+                <>
+                  <div className="table-scroll">
+                    <table className="ipo-table" id="ipo-list-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">종목명</th>
+                          <th scope="col">상장일</th>
+                          <th scope="col" className="col-numeric">
+                            공모가
+                          </th>
+                          <th scope="col" className="col-actions">
+                            바로가기
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {displayedIpos.map((item) => {
+                          const { key: ipoKey, ipo, index, status, statusLabel, dDayLabel } = item
+                          const voteCount = votesByIpoCount.get(ipoKey) || 0
+                          const dartViewerUrl = getDartViewerUrl(ipo.rcept_no)
+                          const subDateText = String(ipo.sub_date || '').trim()
+                          const syncStatusUpper = String(ipo.sync_status || '').trim().toUpperCase()
+                          const rowClass =
+                            status === 'today'
+                              ? 'is-today-row'
+                              : status === 'completed' || status === 'withdrawn'
+                                ? 'is-completed-row'
+                                : ''
+                          return (
+                            <tr key={`${ipoKey}-${index}`} className={rowClass}>
+                              <td className="stock-name">
+                                <div className="stock-name-main">
+                                  <span className="stock-name-text">{ipo.stock_name || '-'}</span>
+                                  <span className={`ipo-status-badge is-${status}`}>
+                                    {statusLabel}
+                                    {dDayLabel ? ` · ${dDayLabel}` : ''}
+                                  </span>
+                                  {syncStatusUpper === 'REVIEW' && (
+                                    <span className="ipo-sync-badge">검수대기</span>
+                                  )}
+                                </div>
+                                <div className="cell-sub-row">
+                                  {ipo.ipo_id && <span className="cell-sub">{ipo.ipo_id}</span>}
+                                  {subDateText && (
+                                    <span className="cell-sub-date">청약: {subDateText}</span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="listing-date" data-label="상장일">
+                                {formatListingDate(ipo.listing_date)}
+                              </td>
+                              <td className="col-numeric offer-price" data-label="공모가">
+                                {formatOfferPrice(ipo.offer_price)}
+                              </td>
+                              <td className="col-actions">
+                                <div className={`row-actions ${dartViewerUrl ? 'has-dart' : ''}`}>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm"
+                                    onClick={() => handleJumpToLog(ipoKey)}
+                                  >
+                                    복기 작성
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-primary-outline"
+                                    onClick={() => handleJumpToVote(ipoKey)}
+                                  >
+                                    투표 ({voteCount})
+                                  </button>
+                                  {dartViewerUrl && (
+                                    <a
+                                      href={dartViewerUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="btn btn-sm btn-dart-link"
+                                    >
+                                      DART 공시
+                                    </a>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {ipoFilter === 'active' && sortedCompletedIpos.length > 0 && (
+                    <div className="ipo-hidden-notice">
+                      <span>
+                        상장 후 {POST_LISTING_RETENTION_DAYS}일이 지나 숨김 처리된 상장완료 종목{' '}
+                        <strong>{sortedCompletedIpos.length}건</strong>
+                      </span>
+                      <button
+                        type="button"
+                        className="btn-link"
+                        onClick={() => setIpoFilter('completed')}
+                      >
+                        보기
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </section>
@@ -1455,7 +1814,7 @@ function App() {
             )}
 
             {/* 요약 지표 */}
-            <div className="summary-grid">
+            <div className="summary-grid summary-grid-trade">
               <div className="summary-card">
                 <span className="summary-label">누적 복기 건수</span>
                 <strong className="summary-value">{logSummary.count}건</strong>
@@ -1523,18 +1882,36 @@ function App() {
                       }}
                       disabled={ipos.length === 0}
                     >
-                      {ipos.length === 0 ? (
+                      {sortedAllIpos.length === 0 ? (
                         <option value="">불러온 공모주 종목이 없습니다</option>
                       ) : (
-                        ipos.map((ipo, index) => {
-                          const key = getIpoKey(ipo, index)
-                          return (
-                            <option key={`${key}-${index}`} value={key}>
-                              {ipo.stock_name || key} (공모가 {formatOfferPrice(ipo.offer_price)} ·
-                              상장일 {formatListingDate(ipo.listing_date)})
-                            </option>
-                          )
-                        })
+                        <>
+                          {sortedActiveIpos.length > 0 && (
+                            <optgroup
+                              label={`진행 · 상장 후 ${POST_LISTING_RETENTION_DAYS}일 이내 (${sortedActiveIpos.length}건)`}
+                            >
+                              {sortedActiveIpos.map((item) => (
+                                <option key={`${item.key}-${item.index}`} value={item.key}>
+                                  [{item.statusLabel}
+                                  {item.dDayLabel ? ` ${item.dDayLabel}` : ''}] {item.ipo.stock_name || item.key}{' '}
+                                  (공모가 {formatOfferPrice(item.ipo.offer_price)} · 상장일{' '}
+                                  {item.dateStr || '-'})
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          {sortedCompletedIpos.length > 0 && (
+                            <optgroup label={`상장완료 (${sortedCompletedIpos.length}건)`}>
+                              {sortedCompletedIpos.map((item) => (
+                                <option key={`${item.key}-${item.index}`} value={item.key}>
+                                  [상장완료] {item.ipo.stock_name || item.key} (공모가{' '}
+                                  {formatOfferPrice(item.ipo.offer_price)} · 상장일{' '}
+                                  {item.dateStr || '-'})
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                        </>
                       )}
                     </select>
                   </div>
@@ -1546,6 +1923,7 @@ function App() {
                     <input
                       id="log-buy-qty"
                       type="number"
+                      inputMode="numeric"
                       min="1"
                       step="1"
                       className="form-control"
@@ -1565,6 +1943,7 @@ function App() {
                     <input
                       id="log-sell-price"
                       type="number"
+                      inputMode="numeric"
                       min="0"
                       step="10"
                       className="form-control"
@@ -1582,7 +1961,7 @@ function App() {
                     />
                   </div>
 
-                  <div className="form-field">
+                  <div className="form-field form-field-mobile-full">
                     <label className="form-label" htmlFor="log-profit-rate">
                       수익률 (%)
                     </label>
@@ -1756,15 +2135,28 @@ function App() {
                                         {editForm.stock_name || editForm.ipo_id}
                                       </option>
                                     )}
-                                    {ipos.map((ipo, idx) => {
-                                      const key = getIpoKey(ipo, idx)
-                                      return (
-                                        <option key={`${key}-${idx}`} value={key}>
-                                          {ipo.stock_name || key} (공모가{' '}
-                                          {formatOfferPrice(ipo.offer_price)})
-                                        </option>
-                                      )
-                                    })}
+                                    {sortedActiveIpos.length > 0 && (
+                                      <optgroup
+                                        label={`진행 · 상장 후 ${POST_LISTING_RETENTION_DAYS}일 이내 (${sortedActiveIpos.length}건)`}
+                                      >
+                                        {sortedActiveIpos.map((item) => (
+                                          <option key={`${item.key}-${item.index}`} value={item.key}>
+                                            [{item.statusLabel}] {item.ipo.stock_name || item.key}{' '}
+                                            (공모가 {formatOfferPrice(item.ipo.offer_price)})
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                    )}
+                                    {sortedCompletedIpos.length > 0 && (
+                                      <optgroup label={`상장완료 (${sortedCompletedIpos.length}건)`}>
+                                        {sortedCompletedIpos.map((item) => (
+                                          <option key={`${item.key}-${item.index}`} value={item.key}>
+                                            [상장완료] {item.ipo.stock_name || item.key} (공모가{' '}
+                                            {formatOfferPrice(item.ipo.offer_price)})
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                    )}
                                   </select>
                                 </div>
 
@@ -1775,6 +2167,7 @@ function App() {
                                   <input
                                     id={`edit-qty-${log.log_id}`}
                                     type="number"
+                                    inputMode="numeric"
                                     min="1"
                                     step="1"
                                     className="form-control"
@@ -1793,6 +2186,7 @@ function App() {
                                   <input
                                     id={`edit-sell-${log.log_id}`}
                                     type="number"
+                                    inputMode="numeric"
                                     min="0"
                                     step="10"
                                     className="form-control"
@@ -1808,7 +2202,7 @@ function App() {
                                   />
                                 </div>
 
-                                <div className="form-field">
+                                <div className="form-field form-field-mobile-full">
                                   <label className="form-label" htmlFor={`edit-rate-${log.log_id}`}>
                                     수익률 (%)
                                   </label>
@@ -1872,7 +2266,7 @@ function App() {
                                   </span>
                                 </div>
 
-                                <div className="record-card-actions">
+                                <div className="record-card-actions record-card-actions-log">
                                   <span
                                     className={`rate-badge ${
                                       rateNum > 0
@@ -1966,19 +2360,40 @@ function App() {
                     }}
                     disabled={ipos.length === 0}
                   >
-                    {ipos.length === 0 ? (
+                    {sortedAllIpos.length === 0 ? (
                       <option value="">불러온 공모주 종목이 없습니다</option>
                     ) : (
-                      ipos.map((ipo, index) => {
-                        const key = getIpoKey(ipo, index)
-                        const count = votesByIpoCount.get(key) || 0
-                        return (
-                          <option key={`${key}-${index}`} value={key}>
-                            {ipo.stock_name || key} (상장일 {formatListingDate(ipo.listing_date)} ·
-                            투표 {count}건)
-                          </option>
-                        )
-                      })
+                      <>
+                        {sortedActiveIpos.length > 0 && (
+                          <optgroup
+                            label={`진행 · 상장 후 ${POST_LISTING_RETENTION_DAYS}일 이내 (${sortedActiveIpos.length}건)`}
+                          >
+                            {sortedActiveIpos.map((item) => {
+                              const count = votesByIpoCount.get(item.key) || 0
+                              return (
+                                <option key={`${item.key}-${item.index}`} value={item.key}>
+                                  [{item.statusLabel}
+                                  {item.dDayLabel ? ` ${item.dDayLabel}` : ''}] {item.ipo.stock_name || item.key}{' '}
+                                  (상장일 {item.dateStr || '-'} · 투표 {count}건)
+                                </option>
+                              )
+                            })}
+                          </optgroup>
+                        )}
+                        {sortedCompletedIpos.length > 0 && (
+                          <optgroup label={`상장완료 (${sortedCompletedIpos.length}건)`}>
+                            {sortedCompletedIpos.map((item) => {
+                              const count = votesByIpoCount.get(item.key) || 0
+                              return (
+                                <option key={`${item.key}-${item.index}`} value={item.key}>
+                                  [상장완료] {item.ipo.stock_name || item.key} (상장일{' '}
+                                  {item.dateStr || '-'} · 투표 {count}건)
+                                </option>
+                              )
+                            })}
+                          </optgroup>
+                        )}
+                      </>
                     )}
                   </select>
                 </div>
@@ -1990,7 +2405,22 @@ function App() {
                     </span>
                     <span>공모가 {formatOfferPrice(selectedVoteIpo.offer_price)}</span>
                     <span>상장일 {formatListingDate(selectedVoteIpo.listing_date)}</span>
+                    {String(selectedVoteIpo.sub_date || '').trim() && (
+                      <span>청약일 {String(selectedVoteIpo.sub_date).trim()}</span>
+                    )}
                     <span>총 참여 {filteredVotes.length}건</span>
+                    {getDartViewerUrl(selectedVoteIpo.rcept_no) && (
+                      <span>
+                        <a
+                          href={getDartViewerUrl(selectedVoteIpo.rcept_no)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="btn-link"
+                        >
+                          DART 공시 보기
+                        </a>
+                      </span>
+                    )}
                   </div>
                 )}
 
@@ -2032,7 +2462,7 @@ function App() {
                   </p>
                 </div>
 
-                <div className="panel-actions">
+                <div className="panel-actions panel-actions-full">
                   <button
                     type="button"
                     className="btn btn-primary"
@@ -2325,7 +2755,7 @@ function App() {
                   </p>
                 </div>
 
-                <div className="panel-actions">
+                <div className="panel-actions panel-actions-dual">
                   <button
                     type="button"
                     className="btn"

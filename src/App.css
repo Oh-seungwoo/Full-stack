@@ -1,7 +1,15 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
 .app-shell {
+  width: 100%;
   max-width: 920px;
   margin: 0 auto;
   padding: 40px 24px 72px;
+  overflow-x: clip;
 }
 
 .page-header {
@@ -95,6 +103,8 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .panel-title {
@@ -116,6 +126,14 @@
 }
 
 /* Tab navigation */
+.tab-label-mobile {
+  display: none;
+}
+
+.tab-label-full {
+  display: inline;
+}
+
 .tab-nav {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -128,6 +146,9 @@
 }
 
 .tab-btn {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -177,6 +198,8 @@
   display: flex;
   align-items: flex-start;
   gap: 10px;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
   padding: 12px 14px;
   border-radius: var(--radius-sm);
   font-size: 0.875rem;
@@ -242,8 +265,10 @@
 
 .google-btn-slot {
   min-height: 44px;
+  max-width: 100%;
   display: flex;
   align-items: center;
+  overflow: hidden;
 }
 
 .user-profile-row {
@@ -322,6 +347,8 @@
   background: var(--bg-surface);
   color: var(--text-primary);
   cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease,
     transform 100ms ease;
 }
@@ -473,6 +500,7 @@
 }
 
 .summary-card {
+  min-width: 0;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
@@ -515,6 +543,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
 }
 
 .form-field-full {
@@ -617,6 +646,8 @@
 
 .record-memo {
   margin: 0;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
   font-size: 0.9rem;
   color: var(--text-primary);
   line-height: 1.55;
@@ -744,6 +775,8 @@
 }
 
 .strategy-option {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -787,6 +820,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
 .strategy-pill {
@@ -799,6 +833,267 @@
   background: var(--accent-soft);
   color: var(--accent-hover);
   border: 1px solid #bfdbfe;
+}
+
+
+/* IPO Status Filter Bar & Badges */
+.ipo-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 24px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.filter-pill {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 0.82rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.filter-pill:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.filter-pill.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.filter-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.filter-pill.is-active .filter-count {
+  background: rgba(255, 255, 255, 0.24);
+  color: #ffffff;
+}
+
+.stock-name-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.stock-name-text {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.ipo-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.ipo-status-badge.is-today {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.ipo-status-badge.is-upcoming {
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+  border: 1px solid #bfdbfe;
+}
+
+.ipo-status-badge.is-grace {
+  background: var(--success-bg);
+  color: var(--success-text);
+  border: 1px solid var(--success-border);
+}
+
+.ipo-status-badge.is-completed {
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  border: 1px solid var(--border-subtle);
+}
+
+.ipo-status-badge.is-tbd {
+  background: var(--warning-bg);
+  color: var(--warning-text);
+  border: 1px solid var(--warning-border);
+}
+
+.ipo-table tbody tr.is-today-row {
+  background: #f8fbff;
+}
+
+.ipo-table tbody tr.is-today-row:hover {
+  background: #eff6ff;
+}
+
+.ipo-table tbody tr.is-completed-row {
+  opacity: 0.84;
+}
+
+.ipo-hidden-notice {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 24px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+}
+
+.btn-link {
+  border: none;
+  background: transparent;
+  padding: 4px 6px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--accent);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  touch-action: manipulation;
+}
+
+.btn-link:hover {
+  color: var(--accent-hover);
+}
+
+.empty-state-btn {
+  margin-top: 14px;
+}
+
+
+/* DART Subscription Calendar & Filing Reference Bar */
+.dart-links-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 24px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+}
+
+.dart-links-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.dart-link-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  touch-action: manipulation;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.dart-link-btn:hover {
+  background: var(--accent-soft);
+  border-color: #93c5fd;
+  color: var(--accent-hover);
+}
+
+.dart-sync-meta {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.cell-sub-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-top: 3px;
+}
+
+.cell-sub-row .cell-sub {
+  margin-top: 0;
+}
+
+.cell-sub-date {
+  font-size: 0.74rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ipo-sync-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  background: var(--warning-bg);
+  color: var(--warning-text);
+  border: 1px solid var(--warning-border);
+}
+
+.ipo-status-badge.is-withdrawn {
+  background: var(--error-bg);
+  color: var(--error-text);
+  border: 1px solid var(--error-border);
+}
+
+.btn-dart-link {
+  text-decoration: none;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+}
+
+.btn-dart-link:hover {
+  color: var(--accent-hover);
+  border-color: #93c5fd;
+  background: var(--accent-soft);
 }
 
 /* Empty & skeleton */
@@ -896,6 +1191,7 @@
 }
 
 .ai-report-text {
+  overflow-wrap: anywhere;
   font-size: 0.92rem;
   line-height: 1.7;
   color: var(--text-primary);
@@ -918,32 +1214,469 @@
 
 @media (max-width: 640px) {
   .app-shell {
-    padding: 20px 14px 92px;
+    padding: 16px 12px calc(92px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .page-header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+    margin-bottom: 14px;
   }
 
   .page-title {
-    font-size: 1.45rem;
+    font-size: 1.375rem;
   }
 
-  .panel-header,
+  .page-subtitle {
+    font-size: 0.85rem;
+    line-height: 1.4;
+  }
+
+  .env-pills {
+    gap: 6px;
+  }
+
+  .env-pill {
+    padding: 4px 9px;
+    font-size: 0.72rem;
+  }
+
+  .main-stack,
+  .section-stack {
+    gap: 14px;
+  }
+
+  /* 로그인 완료 시 한 줄 프로필 바로 축소하여 본문 가독 공간 확보 */
+  .auth-panel.is-authenticated .panel-header {
+    display: none;
+  }
+
+  .auth-panel.is-authenticated .panel-body {
+    padding: 12px 14px;
+  }
+
+  .auth-panel.is-authenticated .user-avatar,
+  .auth-panel.is-authenticated .user-avatar-fallback {
+    width: 38px;
+    height: 38px;
+  }
+
+  .auth-panel.is-authenticated .user-name {
+    font-size: 0.92rem;
+  }
+
+  .auth-panel.is-authenticated .user-email {
+    font-size: 0.78rem;
+  }
+
+  .auth-panel.is-authenticated .status-banner {
+    margin-top: 10px;
+    padding: 8px 10px;
+    font-size: 0.78rem;
+  }
+
+  .auth-login-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+
+  .auth-hint {
+    max-width: none;
+    font-size: 0.84rem;
+    line-height: 1.45;
+  }
+
+  .google-btn-slot {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .user-profile-row {
+    flex-wrap: nowrap;
+    gap: 10px;
+  }
+
+  .user-identity {
+    flex: 1 1 auto;
+    gap: 10px;
+  }
+
+  .user-profile-row .btn {
+    flex-shrink: 0;
+    padding: 7px 12px;
+    font-size: 0.8rem;
+    min-height: 36px;
+  }
+
+  /* 패널 헤더 & 버튼 */
+  .panel-header {
+    padding: 14px 16px;
+    gap: 10px;
+    align-items: flex-start;
+  }
+
+  .panel-title {
+    font-size: 0.98rem;
+  }
+
+  .panel-caption {
+    font-size: 0.78rem;
+    line-height: 1.4;
+  }
+
   .panel-body,
   .record-card {
-    padding: 16px;
+    padding: 14px 16px;
   }
 
   .list-status-wrap {
     padding: 12px 16px 0;
   }
 
-  .ipo-table thead th,
+  .panel-actions {
+    flex-shrink: 0;
+  }
+
+  .panel-actions-full,
+  .panel-actions-dual {
+    width: 100%;
+    display: flex;
+    gap: 8px;
+  }
+
+  .panel-actions-full .btn {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  .panel-actions-dual .btn {
+    min-height: 42px;
+    white-space: nowrap;
+  }
+
+  .panel-actions-dual .btn:first-child {
+    flex: 0 0 auto;
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+
+  .panel-actions-dual .btn:last-child {
+    flex: 1 1 auto;
+  }
+
+  /* 터치 영역 확보 & iOS Safari 입력창 자동 확대 방지(16px) */
+  .btn {
+    min-height: 40px;
+  }
+
+  .btn-sm {
+    min-height: 36px;
+    padding: 6px 12px;
+    font-size: 0.8rem;
+  }
+
+  .form-control {
+    font-size: 16px;
+    min-height: 44px;
+    padding: 10px 12px;
+  }
+
+  .form-textarea {
+    min-height: 88px;
+  }
+
+  /* 공모주 목록: 가로 스크롤 테이블을 모바일 카드 목록으로 전환 */
+  .table-scroll {
+    overflow-x: visible;
+  }
+
+  .ipo-table,
+  .ipo-table tbody {
+    display: block;
+    width: 100%;
+  }
+
+  .ipo-table thead {
+    display: none;
+  }
+
+  .ipo-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 12px;
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .ipo-table tbody tr:last-child {
+    border-bottom: none;
+  }
+
   .ipo-table tbody td {
+    display: block;
+    padding: 0;
+    border-bottom: none;
+  }
+
+  .ipo-filter-bar {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    padding: 10px 12px;
+  }
+
+  .filter-pill {
+    min-height: 36px;
+    padding: 6px 6px;
+    font-size: 0.76rem;
+    gap: 4px;
+  }
+
+  .filter-count {
+    min-width: 16px;
+    padding: 0 4px;
+    font-size: 0.68rem;
+  }
+
+  .ipo-hidden-notice {
+    padding: 10px 14px;
+    font-size: 0.78rem;
+  }
+
+  .ipo-table tbody td.stock-name {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    font-size: 0.98rem;
+  }
+
+  .ipo-table tbody td.stock-name .cell-sub {
+    margin-top: 0;
+    flex-shrink: 0;
+  }
+
+  .ipo-table tbody td.listing-date,
+  .ipo-table tbody td.offer-price {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    text-align: left;
+    font-size: 0.9rem;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .ipo-table tbody td.listing-date::before,
+  .ipo-table tbody td.offer-price::before {
+    content: attr(data-label);
+    font-size: 0.72rem;
+    font-weight: 500;
+    color: var(--text-muted);
+  }
+
+  .ipo-table tbody td.col-actions {
+    grid-column: 1 / -1;
+    text-align: left;
+    white-space: normal;
+    margin-top: 2px;
+  }
+
+  .row-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+  }
+
+  .row-actions .btn {
+    width: 100%;
+    min-height: 40px;
+    font-size: 0.84rem;
+    font-weight: 600;
+  }
+
+  .row-actions.has-dart .btn-dart-link {
+    grid-column: 1 / -1;
+    min-height: 36px;
+    font-size: 0.8rem;
+  }
+
+  .dart-links-bar {
+    padding: 10px 12px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .dart-links-group {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .dart-link-btn {
+    padding: 7px 4px;
+    font-size: 0.72rem;
+    min-height: 36px;
+    text-align: center;
+  }
+
+  .dart-sync-meta {
+    font-size: 0.72rem;
+  }
+
+  /* 요약 지표 카드: AI 탭은 3열, 매매 복기 탭은 2+1열 */
+  .summary-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .summary-card {
+    padding: 12px 10px;
+    gap: 4px;
+  }
+
+  .summary-label {
+    font-size: 0.7rem;
+    line-height: 1.3;
+    word-break: keep-all;
+  }
+
+  .summary-value {
+    font-size: 0.96rem;
+    line-height: 1.25;
+  }
+
+  .summary-grid-trade {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .summary-grid-trade .summary-card:last-child {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
     padding: 12px 14px;
   }
 
-  .summary-grid,
-  .form-grid,
+  .summary-grid-trade .summary-card:last-child .summary-label {
+    font-size: 0.8rem;
+  }
+
+  .summary-grid-trade .summary-card:last-child .summary-value {
+    font-size: 1.05rem;
+  }
+
+  /* 폼 레이아웃: 수량+매도가 2열, 종목+수익률+메모 전체 폭 */
+  .form-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .form-field-mobile-full {
+    grid-column: 1 / -1;
+  }
+
+  .form-actions .btn {
+    width: 100%;
+    min-height: 46px;
+    font-size: 0.94rem;
+  }
+
+  .inline-edit-actions {
+    gap: 8px;
+  }
+
+  .inline-edit-actions .btn {
+    flex: 1 1 0;
+    min-height: 42px;
+  }
+
+  /* 매매 복기 카드 */
+  .record-card-top {
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .record-card-actions-log {
+    width: 100%;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 2px;
+  }
+
+  .record-card-actions-log .rate-badge {
+    margin-right: auto;
+  }
+
+  .record-metrics {
+    gap: 8px 14px;
+    font-size: 0.82rem;
+  }
+
+  .record-memo {
+    font-size: 0.875rem;
+  }
+
+  /* 투표 영역 */
+  .selected-ipo-strip {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 10px;
+    font-size: 0.8rem;
+    padding: 10px 12px;
+  }
+
+  .selected-ipo-strip span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
   .strategy-grid {
     grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .strategy-option {
+    padding: 11px 12px;
+    min-height: 48px;
+  }
+
+  .vote-meta-group {
+    flex: 1 1 auto;
+    gap: 5px 7px;
+  }
+
+  .record-card-top > .btn-sm {
+    flex-shrink: 0;
+    min-height: 36px;
+    padding: 6px 10px;
+  }
+
+  /* AI 리포트 박스 */
+  .ai-report-box {
+    padding: 14px;
+    gap: 10px;
+  }
+
+  .ai-report-text {
+    font-size: 0.88rem;
+    line-height: 1.65;
+  }
+
+  /* 하단 고정 탭 바 (iPhone 홈 인디케이터 안전 영역 대응) */
+  .tab-label-full {
+    display: none;
+  }
+
+  .tab-label-mobile {
+    display: inline;
   }
 
   .tab-nav {
@@ -952,18 +1685,62 @@
     right: 0;
     bottom: 0;
     z-index: 50;
+    gap: 4px;
     border-radius: 0;
     border-left: none;
     border-right: none;
     border-bottom: none;
-    padding: 8px 10px;
+    padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px));
     box-shadow: 0 -2px 12px rgba(15, 23, 42, 0.08);
   }
 
   .tab-btn {
     flex-direction: column;
-    padding: 8px 4px;
-    font-size: 0.75rem;
-    gap: 3px;
+    min-height: 50px;
+    padding: 7px 2px;
+    font-size: 0.72rem;
+    letter-spacing: -0.02em;
+    gap: 4px;
+  }
+
+  .tab-count {
+    min-width: 20px;
+    padding: 1px 6px;
+    font-size: 0.68rem;
+  }
+
+  .empty-state {
+    padding: 28px 16px;
+  }
+}
+
+@media (max-width: 360px) {
+  .app-shell {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+
+  .tab-btn {
+    font-size: 0.68rem;
+    letter-spacing: -0.03em;
+  }
+
+  .ipo-table tbody tr {
+    padding: 12px;
+  }
+
+  .panel-header,
+  .panel-body,
+  .record-card {
+    padding: 12px;
+  }
+
+  .ipo-filter-bar {
+    padding: 10px;
+  }
+
+  .filter-pill {
+    font-size: 0.72rem;
+    padding: 6px 4px;
   }
 }
